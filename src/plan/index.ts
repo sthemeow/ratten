@@ -59,7 +59,36 @@ export type Step = {
   needs: string[]
   actor: Model | null
 }
-export function compile(root: string, raw: unknown, repo: string, base: string) {
+const protectedDefaults = [
+  '.github',
+  '.gitlab-ci.yml',
+  '.circleci',
+  '.buildkite',
+  '.gitlab',
+  '.racer',
+  'ci',
+  'test',
+  'tests',
+  '__tests__',
+  'spec',
+  'acceptance',
+  'suites',
+  'scripts/verify',
+  'scripts/acceptance',
+  'Jenkinsfile',
+  'azure-pipelines.yml',
+  'CODEOWNERS',
+  'package.json',
+  'Makefile',
+  'Dockerfile',
+]
+export function compile(
+  root: string,
+  raw: unknown,
+  repo: string,
+  base: string,
+  protectedPaths: string[] = [],
+) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw Error('INVALID_BASE')
   const { cfg, models, req, prompts, suite } = load(root, raw)
   validateGraph(cfg.steps)
@@ -117,7 +146,8 @@ export function compile(root: string, raw: unknown, repo: string, base: string) 
   if (jobs > cfg.limits.jobs) throw Error('OVER_BUDGET')
   const plan = freeze({
     schema: 1,
-    engine: 'racer-r0',
+    engine: 'racer-r1',
+    protectedPaths: [...new Set([...protectedDefaults, ...protectedPaths])].sort(),
     execution: 'fake',
     repo,
     base,

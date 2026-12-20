@@ -14,6 +14,7 @@ const safe = new Set([
   'verification_failed',
   'review_invalid',
   'blocked',
+  'protected_path',
   'baseline_failed',
   'mismatch',
   'internal',
@@ -44,7 +45,7 @@ export function summary(run: Run) {
       failed?.result.code ?? (cancelled ? run.status : status === 'eligible' ? 'ok' : 'working')
     return {
       candidate: i + 1,
-      status,
+      status: reason === 'protected_path' ? 'manual_review' : status,
       reason: safe.has(reason) ? reason : 'internal',
       tests: rows.filter((r) => r.id.endsWith('.test') && r.status === 'ok').length,
       reviews: rows.filter((r) => r.id.includes('.review.') && r.status === 'ok').length,

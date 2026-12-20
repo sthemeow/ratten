@@ -10,7 +10,7 @@ import { Vault, removeCopy, resolveBase, type Snapshot } from '../seal/index.ts'
 import { Store, type Lease, type Run, type Result } from '../store/index.ts'
 import { verify } from '../verify/index.ts'
 
-type Input = { repo: string; config: string; request: unknown }
+type Input = { repo: string; config: string; request: unknown; protectedPaths?: string[] }
 type Start = Input & { key: string; principal: string; expected?: string }
 type Claim = { lease: Lease; step: Step; run: Run }
 function snapshot(run: Run, lane: string): Snapshot {
@@ -50,6 +50,8 @@ function eligible(run: Run, lane: string, vault: Vault) {
     )
       throw new Failure('mismatch')
   }
+  if (run.plan.protectedPaths && vault.protectedChange(s, run.plan.protectedPaths))
+    throw new Failure('protected_path')
   try {
     return vault.check(s)
   } catch {
@@ -60,7 +62,7 @@ function eligible(run: Run, lane: string, vault: Vault) {
 export function preview(input: Input) {
   const request = requestSchema.parse(input.request)
   const repo = resolve(input.repo)
-  return compile(input.config, request, repo, resolveBase(repo, request.base))
+  return compile(input.config, request, repo, resolveBase(repo, request.base), input.protectedPaths)
 }
 
 // Callers supply a principal from a trusted adapter. No chat/network code here.
@@ -88,6 +90,7 @@ export class Engine {
       repo: resolve(input.repo),
       config: resolve(input.config),
       expected: input.expected ?? null,
+      protectedPaths: input.protectedPaths ?? [],
     }
     return this.store.start(input.principal, input.key, binding, () => {
       const built = preview(input)
@@ -121,7 +124,13 @@ export class Engine {
     for (const controller of this.controllers.get(id) ?? []) controller.abort()
     return this.status(id)
   }
+  preview(input: Input) {
+    return preview(input)
+  }
   export(id: string, candidate: number, path: string) {
+    writeFileSync(path, this.patch(id, candidate), { flag: 'wx', mode: 0o600 })
+  }
+  patch(id: string, candidate: number) {
     const run = this.store.get(id)
     const lane = run.plan.matrix[candidate - 1]?.lane
     if (
@@ -130,8 +139,7 @@ export class Engine {
       !run.rows.some((r) => r.id === lane + '.report' && r.status === 'ok')
     )
       throw Error('NOT_ELIGIBLE')
-    const patch = eligible(run, lane, this.vault(run))
-    writeFileSync(path, patch, { flag: 'wx', mode: 0o600 })
+    return eligible(run, lane, this.vault(run))
   }
   // One bounded batch. A restarting caller reads the stored graph, never recompiles.
   async tick(id: string) {
@@ -178,9 +186,15 @@ export class Engine {
         case 'write':
           await this.session(job, vault.checkout(step.lane), c.signal)
           break
-        case 'seal':
-          result = { code: 'ok', ...vault.seal(step.lane) }
+        case 'seal': {
+          const s = vault.seal(step.lane)
+          if (vault.protectedChange(s, run.plan.protectedPaths ?? [])) {
+            this.store.finish(lease, 'failed', { code: 'protected_path', ...s })
+            return
+          }
+          result = { code: 'ok', ...s }
           break
+        }
         case 'test': {
           const s = snapshot(run, step.lane)
           if (!verify(vault, s, run.plan.suite)) throw new Failure('verification_failed')

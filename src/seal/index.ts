@@ -229,6 +229,34 @@ export class Vault {
     })
     return bytes
   }
+  protectedChange(s: Snapshot, paths: string[]) {
+    // Check both sides of renames and deletions, including executable-bit changes.
+    const names = git(this.repo, [
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--no-renames',
+      '--name-only',
+      '-z',
+      this.base,
+      s.head,
+      '--',
+    ])
+      .toString()
+      .split('\0')
+    return names.some(
+      (name) =>
+        name &&
+        (/(^|\/)(tests?|__tests__|spec|acceptance|ci)(\/|$)|(^|\/)(test_|verify[._-]|acceptance[._-])|[._](spec|test)\.|(jest|vitest|playwright)\.config\./i.test(
+          name,
+        ) ||
+          paths.some(
+            (p) =>
+              name.toLowerCase() === p.toLowerCase() ||
+              name.toLowerCase().startsWith(p.toLowerCase() + '/'),
+          )),
+    )
+  }
   check(s: Snapshot) {
     return this.materialize(s)
   }

@@ -1,7 +1,7 @@
 import { test, type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, cpSync } from 'node:fs'
-import { join } from 'node:path'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, cpSync } from 'node:fs'
+import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { Engine, preview } from '../src/engine/index.ts'
@@ -309,5 +309,32 @@ test('completed race keeps the other candidate eligible while one stop is unconf
   assert.equal(confirmed.status, 'complete')
   assert.equal(confirmed.outcome, 'complete')
   assert.deepEqual(confirmed.candidates, pending.candidates)
+  engine.close()
+})
+test('protected changes, deletions and custom paths go to a human and cannot be selected', async (t) => {
+  const { engine, input, source, state, fake } = setup(t, {}, 'solo')
+  for (const path of ['.github/workflows/check.yml', 'scripts/acceptance.sh', 'checks/rule.ts']) {
+    const id = engine.start({ ...input, key: path, protectedPaths: ['checks'] })
+    await engine.tick(id)
+    await engine.tick(id)
+    const dir = join(state, id, 'writer-X')
+    const file = join(dir, path)
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, 'test')
+    const result = await engine.run(id)
+    assert.equal(result.candidates[0].status, 'manual_review')
+    assert.throws(() => engine.patch(id, 1), /NOT_ELIGIBLE/)
+  }
+  const toDelete = join(source, 'test', 'must.ts')
+  mkdirSync(dirname(toDelete))
+  writeFileSync(toDelete, 'check')
+  git(source, ['add', '.'])
+  git(source, ['commit', '-qm', 'checks'])
+  const id = engine.start({ ...input, key: 'deleted' })
+  await engine.tick(id)
+  await engine.tick(id)
+  rmSync(join(state, id, 'writer-X/test/must.ts'))
+  assert.equal((await engine.run(id)).candidates[0].reason, 'protected_path')
+  assert.ok(fake.calls.every((call) => call.role === 'write'))
   engine.close()
 })
