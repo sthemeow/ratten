@@ -1,0 +1,212 @@
+import { DatabaseSync } from 'node:sqlite'
+import { randomUUID } from 'node:crypto'
+import { canonical, freeze, sha, type Plan, type Step } from '../plan/index.ts'
+
+export type Outcome = 'ok' | 'failed' | 'unknown' | 'cancelled' | 'skipped'
+export type Result = {
+  code: string
+  head?: string
+  tree?: string
+  patch?: string
+  base?: string
+  issues?: number
+}
+export type Row = { id: string; status: Outcome | 'pending' | 'active'; result: Result }
+export type Run = {
+  id: string
+  plan: Plan
+  plan_sha256: string
+  status: 'running' | 'cancelled' | 'complete' | 'expired'
+  deadline: number
+  rows: Row[]
+}
+export type Lease = { run: string; step: string; epoch: number; until: number }
+
+export class Store {
+  private db: DatabaseSync
+  private clock: () => number
+  constructor(file: string, clock: () => number = Date.now) {
+    this.clock = clock
+    this.db = new DatabaseSync(file)
+    this.db.exec(`
+    PRAGMA busy_timeout=5000;
+    PRAGMA journal_mode=WAL;
+    PRAGMA synchronous=FULL;
+    CREATE TABLE IF NOT EXISTS run(
+      id TEXT PRIMARY KEY, principal TEXT NOT NULL, request_key TEXT NOT NULL, input_hash TEXT NOT NULL,
+      plan TEXT NOT NULL, plan_sha256 TEXT NOT NULL, status TEXT NOT NULL, deadline INTEGER NOT NULL,
+      UNIQUE(principal,request_key));
+    CREATE TABLE IF NOT EXISTS step(
+      run TEXT NOT NULL REFERENCES run(id), id TEXT NOT NULL, status TEXT NOT NULL,
+      result TEXT NOT NULL DEFAULT '{}', PRIMARY KEY(run,id));
+    CREATE TABLE IF NOT EXISTS attempt(
+      epoch INTEGER PRIMARY KEY AUTOINCREMENT,run TEXT NOT NULL,step TEXT NOT NULL,
+      at INTEGER NOT NULL,status TEXT NOT NULL, FOREIGN KEY(run,step) REFERENCES step(run,id));
+    CREATE TABLE IF NOT EXISTS lease(
+      run TEXT NOT NULL,step TEXT NOT NULL,epoch INTEGER UNIQUE REFERENCES attempt(epoch),
+      until INTEGER NOT NULL,PRIMARY KEY(run,step));
+    CREATE TABLE IF NOT EXISTS receipt(
+      epoch INTEGER REFERENCES attempt(epoch),seq INTEGER PRIMARY KEY,
+      operation TEXT NOT NULL,payload TEXT NOT NULL);
+  `)
+  }
+  close() {
+    this.db.close()
+  }
+  private tx<T>(body: () => T) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const v = body()
+      this.db.exec('COMMIT')
+      return v
+    } catch (e) {
+      this.db.exec('ROLLBACK')
+      throw e
+    }
+  }
+  start(
+    principal: string,
+    key: string,
+    input: unknown,
+    make: () => { plan: Plan; plan_sha256: string },
+  ) {
+    if (!principal.trim() || !key.trim()) throw Error('MISSING_KEY')
+    const hash = sha(canonical(input))
+    return this.tx(() => {
+      const prior = this.db
+        .prepare('SELECT id,input_hash FROM run WHERE principal=? AND request_key=?')
+        .get(principal, key)
+      if (prior) {
+        if (prior.input_hash !== hash) throw Error('KEY_CONFLICT')
+        return String(prior.id)
+      }
+      const { plan, plan_sha256 } = make()
+      const id = randomUUID(),
+        json = canonical(plan)
+      if (sha(json) !== plan_sha256) throw Error('PLAN_CHANGED')
+      this.db
+        .prepare("INSERT INTO run VALUES (?,?,?,?,?,?,'running',?)")
+        .run(id, principal, key, hash, json, plan_sha256, this.clock() + plan.workflow.limits.runMs)
+      const insert = this.db.prepare("INSERT INTO step(run,id,status) VALUES(?,?,'pending')")
+      for (const step of plan.steps) insert.run(id, step.id)
+      return id
+    })
+  }
+  private read(id: string): Run {
+    const r = this.db.prepare('SELECT * FROM run WHERE id=?').get(id)
+    if (!r) throw Error('NO_RUN')
+    if (sha(String(r.plan)) !== r.plan_sha256) throw Error('PLAN_CHANGED')
+    const rows = this.db
+      .prepare('SELECT * FROM step WHERE run=? ORDER BY rowid')
+      .all(id)
+      .map((s) => ({
+        id: String(s.id),
+        status: s.status as Row['status'],
+        result: JSON.parse(String(s.result)) as Result,
+      }))
+    return {
+      id,
+      status: r.status as Run['status'],
+      deadline: Number(r.deadline),
+      plan: freeze(JSON.parse(String(r.plan))),
+      plan_sha256: String(r.plan_sha256),
+      rows,
+    }
+  }
+  get(id: string) {
+    return this.tx(() => this.read(id))
+  }
+  private abort(id: string, reason: 'cancelled' | 'expired') {
+    this.db.prepare("UPDATE run SET status=? WHERE id=? AND status='running'").run(reason, id)
+    this.db
+      .prepare(
+        "UPDATE step SET status='cancelled',result=? WHERE run=? AND status IN ('active','pending')",
+      )
+      .run(canonical({ code: reason }), id)
+    this.db.prepare("UPDATE attempt SET status='cancelled' WHERE run=? AND status='active'").run(id)
+    this.db.prepare('DELETE FROM lease WHERE run=?').run(id)
+  }
+  cancel(id: string) {
+    return this.tx(() => {
+      this.abort(id, 'cancelled')
+      return this.read(id)
+    })
+  }
+
+  // An expired intent may already have reached the executor. Never retry it implicitly.
+  private recover(id: string, now: number) {
+    for (const l of this.db.prepare('SELECT * FROM lease WHERE run=? AND until<=?').all(id, now)) {
+      this.end(
+        { run: id, step: String(l.step), epoch: Number(l.epoch), until: Number(l.until) },
+        'unknown',
+        { code: 'lease_expired' },
+      )
+    }
+  }
+  claim(id: string): { lease: Lease; step: Step; run: Run } | null {
+    return this.tx(() => {
+      const now = this.clock()
+      this.recover(id, now)
+      const run = this.read(id)
+      if (run.status !== 'running') return null
+      if (now >= run.deadline) {
+        this.abort(id, 'expired')
+        return null
+      }
+      const active = run.rows.filter((r) => r.status === 'active').length
+      if (active >= run.plan.workflow.limits.parallel) return null
+      const rows = new Map(run.rows.map((r) => [r.id, r]))
+      for (const step of run.plan.steps) {
+        const row = rows.get(step.id)!
+        if (row.status !== 'pending') continue
+        const prerequisites = step.needs.map((d) => rows.get(d)!)
+        if (prerequisites.some((r) => r.status === 'pending' || r.status === 'active')) continue
+        if (step.kind !== 'report' && prerequisites.some((r) => r.status !== 'ok')) {
+          row.status = 'skipped'
+          this.db
+            .prepare("UPDATE step SET status='skipped',result=? WHERE run=? AND id=?")
+            .run('{"code":"prerequisite"}', id, step.id)
+          continue
+        }
+        const epoch = Number(
+          this.db
+            .prepare("INSERT INTO attempt(run,step,at,status) VALUES(?,?,?,'active')")
+            .run(id, step.id, now).lastInsertRowid,
+        )
+        const until = Math.min(now + run.plan.workflow.limits.stepMs, run.deadline)
+        this.db.prepare("UPDATE step SET status='active' WHERE run=? AND id=?").run(id, step.id)
+        this.db.prepare('INSERT INTO lease VALUES(?,?,?,?)').run(id, step.id, epoch, until)
+        return { run, step, lease: { run: id, step: step.id, epoch, until } }
+      }
+      if (!active) this.db.prepare("UPDATE run SET status='complete' WHERE id=?").run(id)
+      return null
+    })
+  }
+  private current(l: Lease) {
+    return !!this.db
+      .prepare('SELECT 1 FROM lease WHERE run=? AND step=? AND epoch=? AND until>?')
+      .get(l.run, l.step, l.epoch, this.clock())
+  }
+  record(l: Lease, op: string, data: unknown) {
+    this.tx(() => {
+      if (!this.current(l)) throw Error('STALE')
+      this.db
+        .prepare('INSERT INTO receipt(epoch,operation,payload) VALUES(?,?,?)')
+        .run(l.epoch, op, canonical(data))
+    })
+  }
+  private end(l: Lease, status: Outcome, result: Result) {
+    this.db
+      .prepare('UPDATE step SET status=?,result=? WHERE run=? AND id=?')
+      .run(status, canonical(result), l.run, l.step)
+    this.db.prepare('UPDATE attempt SET status=? WHERE epoch=?').run(status, l.epoch)
+    this.db.prepare('DELETE FROM lease WHERE epoch=?').run(l.epoch)
+  }
+  finish(l: Lease, status: Outcome, result: Result) {
+    return this.tx(() => {
+      if (!this.current(l)) return false
+      this.end(l, status, result)
+      return true
+    })
+  }
+}

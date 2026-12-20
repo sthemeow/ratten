@@ -1,0 +1,52 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Store } from '../src/store/index.ts'
+import { compile } from '../src/plan/index.ts'
+import { DatabaseSync } from 'node:sqlite'
+const input = {
+  workflow: 'solo',
+  base: 'main',
+  task: { title: 'fixture', objective: 'test', acceptance: ['ok'] },
+}
+const make = () => compile('examples', input, 'repo', 'a'.repeat(40))
+test('16 clients with one key, one lease, no implicit replay across restart', (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'runs-'))
+  const path = join(dir, 'db')
+  let now = 0
+  const connections = Array.from({ length: 16 }, () => new Store(path, () => now))
+  t.after(() => {
+    for (const c of connections) c.close()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  const first = connections[0]
+  const id = first.start('user', 'req', input, make)
+  for (const c of connections)
+    assert.equal(
+      c.start('user', 'req', input, () => {
+        throw Error('must not resolve ref twice')
+      }),
+      id,
+    )
+  assert.throws(() => first.start('user', 'req', { ...input, base: 'other' }, make), /CONFLICT/)
+  assert.notEqual(first.start('user2', 'req', input, make), id)
+  const owners = connections.map((c) => c.claim(id)).filter((c) => !!c)
+  assert.equal(owners.length, 1)
+  const lease = owners[0].lease
+  first.record(lease, 'send.intent', {})
+  now = lease.until
+  const next = connections[1].claim(id)!
+  assert.equal(next.step.kind, 'report')
+  assert.equal(first.get(id).rows[0].status, 'unknown')
+  assert.equal(first.finish(lease, 'ok', { code: 'ok' }), false)
+  assert.throws(() => first.record(lease, 'wait', {}), /STALE/)
+  first.cancel(id)
+  assert.equal(first.finish(next.lease, 'ok', { code: 'ok' }), false)
+  assert.equal(first.claim(id), null)
+  const db = new DatabaseSync(path)
+  db.prepare('UPDATE run SET plan=? WHERE id=?').run('{}', id)
+  db.close()
+  assert.throws(() => first.get(id), /PLAN_CHANGED/)
+})
