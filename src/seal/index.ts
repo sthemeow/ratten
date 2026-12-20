@@ -11,7 +11,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { sha } from '../plan/index.ts'
 
@@ -46,13 +46,40 @@ export function resolveBase(repo: string, ref: string) {
     .toString()
     .trim()
 }
+function validateName(name: string) {
+  if (!name || name === '.' || name === '..') throw Error('UNSUPPORTED_PATH')
+  if (/^\.git$|^\.env($|\.)|^node_modules$|^\.racer$/i.test(name) || /[\x00-\x1f\\]/.test(name))
+    throw Error('UNSUPPORTED_PATH')
+}
+
+// Neither checkout nor checkout-index is byte-preserving under .gitattributes.
+// Only restore regular files from verified object IDs into a fresh directory.
+function restoreBlobs(repo: string, tree: string, dest: string) {
+  const raw = git(repo, ['ls-tree', '-rlz', '--full-tree', tree])
+  const entries = new TextDecoder('utf-8', { fatal: true }).decode(raw).split('\0')
+  let total = 0,
+    count = 0
+  for (const entry of entries) {
+    if (!entry) continue
+    const match = /^(100644|100755) blob ([0-9a-f]+) +(\d+)\t(.+)$/su.exec(entry)
+    if (!match) throw Error('UNSUPPORTED_ENTRY')
+    const [, mode, oid, size, name] = match
+    name.split('/').forEach(validateName)
+    total += Number(size)
+    if (total > 16 * 1024 * 1024 || ++count > 2000) throw Error('FIXTURE_LIMIT')
+    const path = join(dest, name)
+    mkdirSync(dirname(path), { recursive: true, mode: 0o700 })
+    const bytes = git(repo, ['cat-file', 'blob', oid])
+    if (bytes.length !== Number(size)) throw Error('BLOB_SIZE')
+    writeFileSync(path, bytes, { flag: 'wx', mode: mode === '100755' ? 0o755 : 0o644 })
+  }
+}
 function walk(dir: string, visit: (path: string, rel: string) => void, rel = '') {
   for (const name of readdirSync(join(dir, rel))) {
     if (!rel && name === '.git') continue
     const key = join(rel, name),
       full = join(dir, key)
-    if (/^\.git$|^\.env($|\.)|^node_modules$|^\.racer$/i.test(name) || /[\x00-\x1f\\]/.test(name))
-      throw Error('UNSUPPORTED_PATH')
+    validateName(name)
     const st = lstatSync(full)
     if (st.isDirectory()) walk(dir, visit, key)
     else if (st.isFile() && st.nlink === 1) visit(full, key)
@@ -98,7 +125,8 @@ export class Vault {
       const temp = mkdtempSync(join(this.root, 'init-'))
       try {
         git(this.root, ['clone', '--no-local', '--no-checkout', '--', resolve(source), temp])
-        git(temp, ['checkout', '--detach', this.base])
+        git(temp, ['update-ref', '--no-deref', 'HEAD', this.base])
+        git(temp, ['read-tree', this.base])
         git(temp, ['remote', 'remove', 'origin'])
         try {
           renameSync(temp, this.repo)
@@ -120,7 +148,9 @@ export class Vault {
   checkout(lane: string) {
     const dest = this.writer(lane)
     git(this.root, ['clone', '--no-local', '--no-checkout', '--', this.repo, dest])
-    git(dest, ['checkout', '--detach', this.base])
+    git(dest, ['update-ref', '--no-deref', 'HEAD', this.base])
+    git(dest, ['read-tree', this.base])
+    restoreBlobs(this.repo, this.base, dest)
     git(dest, ['remote', 'remove', 'origin'])
     return dest
   }
@@ -155,13 +185,23 @@ export class Vault {
   seal(lane: string): Snapshot {
     const tree = this.tree(this.writer(lane))
     const base = this.base
-    const bytes = git(this.repo, ['diff', '--binary', '--full-index', '--no-renames', base, tree, '--'])
+    const bytes = git(this.repo, [
+      'diff',
+      '--no-ext-diff',
+      '--no-textconv',
+      '--binary',
+      '--full-index',
+      '--no-renames',
+      base,
+      tree,
+      '--',
+    ])
     if (!bytes.length) throw Error('EMPTY_CHANGE')
     const head = git(this.repo, ['commit-tree', tree, '-p', base, '-m', 'Anonymous candidate'])
       .toString()
       .trim()
     const patch = sha(bytes)
-    git(this.repo, ['update-ref', 'refs/racer/' + head, head])
+    git(this.repo, ['update-ref', 'refs/racer/' + lane, head])
     const temp = join(this.root, randomUUID() + '.tmp')
     writeFileSync(temp, bytes, { mode: 0o600, flag: 'wx' })
     renameSync(temp, join(this.root, patch + '.patch'))
@@ -185,7 +225,7 @@ export class Vault {
       git(this.repo, ['apply', '--cached', '--binary', '--whitespace=nowarn', '-'], bytes, idx)
       if (git(this.repo, ['write-tree'], undefined, idx).toString().trim() !== s.tree)
         throw Error('TREE_MISMATCH')
-      if (dest) git(this.repo, ['checkout-index', '--all', '--prefix=' + dest + '/'], undefined, idx)
+      if (dest) restoreBlobs(this.repo, s.tree, dest)
     })
     return bytes
   }
@@ -195,10 +235,7 @@ export class Vault {
   baseline() {
     const dir = mkdtempSync(join(this.root, 'base-'))
     try {
-      this.indexed((idx) => {
-        git(this.repo, ['read-tree', this.base], undefined, idx)
-        git(this.repo, ['checkout-index', '--all', '--prefix=' + dir + '/'], undefined, idx)
-      })
+      restoreBlobs(this.repo, this.base, dir)
       const tree = git(this.repo, ['rev-parse', this.base + '^{tree}'])
         .toString()
         .trim()

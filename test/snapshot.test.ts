@@ -64,3 +64,52 @@ test('anonymous Git snapshot includes all six change types and rejects stale evi
   symlinkSync('a', file('link'))
   assert.throws(() => vault.seal('X'), /UNSUPPORTED_ENTRY/)
 })
+
+import { Vault, resolveBase } from '../src/seal/index.ts'
+test('raw Git bytes survive EOL and filter attributes in writers, tests and reviews', (t) => {
+  const { source, root } = fixture(t)
+  writeFileSync(join(source, '.gitattributes'), '*.txt text eol=crlf filter=test\n')
+  writeFileSync(join(source, 'hello world.txt'), 'unchanged\n')
+  git(source, ['add', '.'])
+  git(source, ['commit', '-qm', 'attributes'])
+  const base = resolveBase(source, 'HEAD')
+  const v = new Vault(join(root, 'raw'), base)
+  v.init(source)
+  // A filtering checkout would fail or rewrite the bytes. Raw blob reads ignore both.
+  for (const key of ['clean', 'smudge']) git(v.repo, ['config', 'filter.test.' + key, 'false'])
+  git(v.repo, ['config', 'filter.test.required', 'true'])
+  const baseCopy = v.baseline()
+  assert.equal(readFileSync(join(baseCopy.dir, 'hello world.txt'), 'utf8'), 'unchanged\n')
+  removeCopy(baseCopy.dir)
+  const draft = v.checkout('X')
+  assert.equal(readFileSync(join(draft, 'hello world.txt'), 'utf8'), 'unchanged\n')
+  assert.throws(() => v.seal('X'), /EMPTY_CHANGE/)
+  writeFileSync(join(draft, 'answer.txt'), '42\n')
+  const s = v.seal('X')
+  assert.equal(git(v.repo, ['cat-file', 'blob', s.head + ':answer.txt']).toString(), '42\n')
+  assert.equal(git(v.repo, ['diff', '--name-only', base, s.head]).toString(), 'answer.txt\n')
+  for (const readonly of [false, true]) {
+    const dir = v.copy(s, readonly)
+    try {
+      assert.equal(readFileSync(join(dir, 'answer.txt'), 'utf8'), '42\n')
+      assert.equal(readFileSync(join(dir, 'hello world.txt'), 'utf8'), 'unchanged\n')
+      assert.equal(v.tree(dir), s.tree)
+    } finally {
+      removeCopy(dir)
+    }
+  }
+  git(source, ['apply', '--cached', '--binary', '-'], v.check(s))
+  assert.equal(git(source, ['write-tree']).toString().trim(), s.tree)
+})
+test('identical anonymous commits acquire separate lane refs', (t) => {
+  const { source, vault } = fixture(t)
+  vault.init(source)
+  const X = vault.checkout('X'),
+    Y = vault.checkout('Y')
+  for (const w of [X, Y]) writeFileSync(join(w, 'new'), 'same')
+  const a = vault.seal('X')
+  writeFileSync(join(vault.repo, '.git', 'refs', 'racer', 'X.lock'), 'busy')
+  const b = vault.seal('Y')
+  assert.deepEqual(a, b)
+  for (const lane of ['X', 'Y']) assert.equal(resolveBase(vault.repo, 'refs/racer/' + lane), a.head)
+})
