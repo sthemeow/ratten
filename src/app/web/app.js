@@ -16,7 +16,7 @@ const error = (e) => {
 async function api(op, data = {}) {
   const res = await fetch('/web/' + op, {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', 'X-Racer': '1' },
+    headers: { 'Content-Type': 'application/json', 'X-Ratten': '1' },
     body: JSON.stringify(data),
   })
   if (res.status === 401) {

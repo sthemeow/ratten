@@ -1,5 +1,5 @@
 {
-  "name": "racer",
+  "name": "ratten",
   "version": "0.1.0",
   "private": true,
   "type": "module",
@@ -7,10 +7,10 @@
     "node": ">=24.12"
   },
   "bin": {
-    "racer": "src/cli/main.ts"
+    "ratten": "src/cli/main.ts"
   },
   "scripts": {
-    "racer": "node src/cli/main.ts",
+    "ratten": "node src/cli/main.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test",

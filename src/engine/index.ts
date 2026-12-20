@@ -87,7 +87,7 @@ export class Engine {
   constructor(root: string, executor: Executor) {
     this.root = resolve(root)
     mkdirSync(this.root, { recursive: true, mode: 0o700 })
-    this.store = new Store(join(this.root, 'racer.db'))
+    this.store = new Store(join(this.root, 'ratten.db'))
     this.executor = executor
   }
   close() {

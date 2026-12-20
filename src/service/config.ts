@@ -47,7 +47,7 @@ const config = z.strictObject({
     z.strictObject({ mode: z.literal('simulation') }),
     z.strictObject({
       mode: z.literal('direct'),
-      address: z.string().regex(/^unix:\/\/\/srv\/racer\/ipc\/[A-Za-z0-9_-]+\.sock$/),
+      address: z.string().regex(/^unix:\/\/\/srv\/ratten\/ipc\/[A-Za-z0-9_-]+\.sock$/),
     }),
   ]),
 })
@@ -60,9 +60,9 @@ const host = z.strictObject({
 export function settings(file: string, home: string) {
   const cfg = config.parse(privateConfig(file))
   if (cfg.agentHandoff === 'v1' && cfg.eventServerSlug) throw Error('BAD_CONFIG')
-  const limits = host.parse(privateConfig(join(home, '.config/orcaft/host.yaml')))
+  const limits = host.parse(privateConfig(join(home, '.config/ratten/host.yaml')))
   const owner = sha(JSON.stringify([cfg.issuer, cfg.server, cfg.clientId]))
-  const root = join(home, '.local/state/orcaft')
+  const root = join(home, '.local/state/ratten')
   const list = Object.values(cfg.pipelines)
   if (!list.length || list.some((p) => p.agents.some((a) => !p.owners.includes(cfg.agents[a]))))
     throw Error('BAD_CONFIG')

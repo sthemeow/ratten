@@ -31,7 +31,7 @@ function check(raw: unknown) {
             !p ||
             p === '.' ||
             p === '..' ||
-            /^(\.git$|\.env($|\.)|node_modules$|\.racer$)|[\\\x00-\x1f]/i.test(p),
+            /^(\.git$|\.env($|\.)|node_modules$|\.ratten$)|[\\\x00-\x1f]/i.test(p),
         ) ||
       seen.has(f.path)
     )
@@ -45,7 +45,7 @@ function check(raw: unknown) {
 // The input manifest came from the frozen tree. Never use a writer's index,
 // repository configuration or hooks to decide which tracked files survive.
 export function collectFiles(root: string, tracked: readonly string[]) {
-  const meta = mkdtempSync(join(tmpdir(), 'orcaft-index-'))
+  const meta = mkdtempSync(join(tmpdir(), 'ratten-index-'))
   try {
     git(meta, ['init', '--bare', '--quiet', '--template='])
     const raw = git(root, [

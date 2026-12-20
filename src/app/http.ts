@@ -98,7 +98,7 @@ export function http(cfg: Config, auth: Auth, jobs: Jobs) {
       if (!web && !path.startsWith('/actions/')) throw Error('FORBIDDEN')
       if (
         web
-          ? req.headers.origin !== cfg.origin || req.headers['x-racer'] !== '1'
+          ? req.headers.origin !== cfg.origin || req.headers['x-ratten'] !== '1'
           : req.headers.origin !== undefined
       )
         throw Error('FORBIDDEN')

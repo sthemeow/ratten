@@ -13,12 +13,12 @@ process.umask(0o077)
 async function main() {
   const [action, file, ...extra] = process.argv.slice(2)
   if (!file || extra.length || !['check', 'start'].includes(action)) throw Error()
-  const peer = uid('racer'),
-    self = uid('orca-racer')
+  const peer = uid('ratten'),
+    self = uid('ratten-runner')
   if (process.getuid!() !== self || peer === self) throw Error()
   const cfg = arena.parse(privateConfig(file))
   const path = cfg.address.slice('unix://'.length)
-  const dir = lstatSync('/srv/racer/ipc')
+  const dir = lstatSync('/srv/ratten/ipc')
   if (
     !dir.isDirectory() ||
     dir.uid !== self ||

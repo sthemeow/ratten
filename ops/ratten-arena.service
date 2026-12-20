@@ -1,16 +1,16 @@
 [Unit]
-Description=Orcaft local Orca seats
+Description=Ratten local CLI seats
 StartLimitIntervalSec=300
 StartLimitBurst=3
 
 [Service]
 Type=exec
-WorkingDirectory=%h/orcaft
+WorkingDirectory=%h/ratten
 Environment=PATH=/opt/node-v24.24.0/bin:/usr/bin:/bin
 UMask=0077
 NoNewPrivileges=yes
 LimitCORE=0
-ExecStart=/opt/node-v24.24.0/bin/node src/cli/arena.ts start %h/.config/orcaft/arena.yaml
+ExecStart=/opt/node-v24.24.0/bin/node src/cli/arena.ts start %h/.config/ratten/arena.yaml
 KillMode=mixed
 TimeoutStopSec=90s
 Restart=on-failure

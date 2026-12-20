@@ -4,7 +4,7 @@ import { once } from 'node:events'
 import { chmodSync } from 'node:fs'
 import { z } from 'zod'
 export const maxFrame = 26 * 1024 * 1024
-export function uid(name: 'racer' | 'orca-racer') {
+export function uid(name: 'ratten' | 'ratten-runner') {
   const id = Number(execFileSync('/usr/bin/id', ['-u', name], { env: {}, timeout: 3000 }).toString())
   if (!Number.isSafeInteger(id) || id <= 0) throw Error('BAD_UID')
   return id

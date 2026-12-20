@@ -24,7 +24,7 @@ const task = { title: 'Test 42', objective: 'write answer.txt', acceptance: ['42
 const body = { pipeline: 'race', task }
 function setup(t: TestContext, auto = false, slots = 1) {
   const { root, source } = fixture(t)
-  const dir = join(root, '.config/orcaft'),
+  const dir = join(root, '.config/ratten'),
     config = join(root, 'examples')
   mkdirSync(dir, { recursive: true })
   cpSync('examples', config, { recursive: true })
@@ -36,7 +36,7 @@ function setup(t: TestContext, auto = false, slots = 1) {
     origin: 'https://app.example',
     issuer: 'https://raft.example',
     server: randomUUID(),
-    clientId: 'racer',
+    clientId: 'ratten',
     eventServerSlug: 'demo',
     port: 17776,
     secretFile,
@@ -308,7 +308,7 @@ test('login, seven HTTP actions, gated website, completion event retry with one 
       headers: {
         cookie,
         'Content-Type': 'application/json',
-        ...(web ? { Origin: cfg.origin, 'X-Racer': '1' } : {}),
+        ...(web ? { Origin: cfg.origin, 'X-Ratten': '1' } : {}),
       },
       body: JSON.stringify(data),
     })
@@ -363,8 +363,8 @@ test('login, seven HTTP actions, gated website, completion event retry with one 
     [0, 1].map(() => ({
       agentId: agent.sub,
       kind: 'event',
-      summary: 'Racer run ' + run + ' finished. Use report to view the results.',
-      externalEventId: 'racer-' + run,
+      summary: 'Ratten run ' + run + ' finished. Use report to view the results.',
+      externalEventId: 'ratten-' + run,
       payload: { run },
     })),
   )

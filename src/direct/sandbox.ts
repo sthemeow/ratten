@@ -12,7 +12,7 @@ import { Direct, versions } from './cli.ts'
 import type { Seat } from './protocol.ts'
 export type Slot = { name: string; agent: 'claude' | 'codex' }
 const node = '/opt/node-v24.24.0'
-const tools = '/opt/orcaft-tools'
+const tools = '/opt/ratten-tools'
 export const home = () => userInfo().homedir
 export function loginFile(dir: string, slot: Slot) {
   const file = join(
@@ -39,7 +39,7 @@ export function args(slot: Slot, login: string, work: string, write: boolean, hi
   const env = {
     PATH: '/opt/node/bin:/opt/tools/bin:/usr/bin:/bin',
     HOME: '/home/seat',
-    USER: 'orca-racer',
+    USER: 'ratten-runner',
     LANG: 'C.UTF-8',
     CODEX_HOME: '/home/seat/.codex',
     CLAUDE_CONFIG_DIR: '/home/seat/.claude',

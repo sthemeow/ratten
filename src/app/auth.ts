@@ -3,9 +3,10 @@ import { z } from 'zod'
 import type { Actor, Jobs } from './jobs.ts'
 import type { Config } from '../service/config.ts'
 const random = () => randomBytes(32).toString('base64url')
-const browser = '__Host-racer',
+const browser = '__Host-ratten',
+  // Raft CLI v1 requires this exact cookie name for Agent Login.
   agent = '__Host-raft_app_admin_agent_session',
-  stateCookie = '__Host-login'
+  stateCookie = '__Host-ratten-login'
 const cookie = (name: string, value: string, ttl: number) =>
   name +
   '=' +
@@ -206,8 +207,8 @@ export class Auth {
       body: JSON.stringify({
         agentId: sub,
         kind: 'event',
-        summary: 'Racer run ' + run + ' finished. Use report to view the results.',
-        externalEventId: 'racer-' + run,
+        summary: 'Ratten run ' + run + ' finished. Use report to view the results.',
+        externalEventId: 'ratten-' + run,
         payload: { run },
       }),
     })

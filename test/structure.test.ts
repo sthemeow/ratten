@@ -109,7 +109,7 @@ test('failure injection with solo workflow', async (t) => {
 test('late verification for a different tree cannot pass report', async (t) => {
   const { engine, id, state } = setup(t, {}, 'solo')
   for (let i = 0; i < 5; i++) await engine.tick(id)
-  const db = new DatabaseSync(join(state, 'racer.db'))
+  const db = new DatabaseSync(join(state, 'ratten.db'))
   db.prepare("UPDATE step SET result=json_set(result,'$.tree','other') WHERE id='X.test'").run()
   db.close()
   assert.equal((await engine.run(id)).candidates[0].reason, 'mismatch')
@@ -174,7 +174,7 @@ test('late stop may resolve a cancellation but never make a candidate eligible',
 test('same bytes cannot substitute evidence from a different lane, model or attempt', async (t) => {
   const { engine, id, state } = setup(t)
   assert.equal((await engine.run(id)).eligible, 2)
-  const db = new DatabaseSync(join(state, 'racer.db'))
+  const db = new DatabaseSync(join(state, 'ratten.db'))
   const old = db.prepare("SELECT result FROM step WHERE id='X.review.0'").get()!.result as string
   for (const [field, value] of Object.entries({
     run: 'other',

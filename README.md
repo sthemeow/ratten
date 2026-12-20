@@ -1,4 +1,4 @@
-# Racer R3
+# Ratten R3
 
 Raft App 将一次编码任务编译成固定的计划。执行服务在每个隔离席位直接运行 Claude Code 或 Codex CLI。Web 和 agent 共享同一套预览、运行、测试、审核与报告逻辑。只有负责人可在网页选定和导出补丁。没有推送、开 PR 或自动合并。
 
@@ -10,8 +10,8 @@ Raft App 将一次编码任务编译成固定的计划。执行服务在每个�
 Linux、Node.js 24.12+、Git 和 /usr/bin/python3。已测 Node 24.22.3。首次安装依赖需要 npm 源或已有缓存，之后测试和示例都在本机完成。收到 bundle 时先在空目录旁执行以下命令。
 
 ```sh
-git clone racer-r3-app.bundle racer
-cd racer
+git clone ratten-r3-app.bundle ratten
+cd ratten
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
 npm run demo:app
@@ -53,15 +53,15 @@ tmp=$(mktemp -d)
 repo="$tmp/source"
 git init -q -b main "$repo"
 git -C "$repo" -c user.name=Demo -c user.email=demo@example.invalid commit -qm base --allow-empty
-racer() { node src/cli/main.ts "$@" --state "$tmp/state"; }
+ratten() { node src/cli/main.ts "$@" --state "$tmp/state"; }
 req=examples/request.yaml
-racer plan --request "$req" --repo "$repo" > "$tmp/plan.json"
+ratten plan --request "$req" --repo "$repo" > "$tmp/plan.json"
 digest=$(node -p 'require(process.argv[1]).plan_sha256' "$tmp/plan.json")
-racer run --key demo --request "$req" --repo "$repo" --expected "$digest" > "$tmp/run.json"
+ratten run --key demo --request "$req" --repo "$repo" --expected "$digest" > "$tmp/run.json"
 id=$(node -p 'require(process.argv[1]).run_id' "$tmp/run.json")
-racer status --id "$id"
-racer report --id "$id"
-racer export --id "$id" --candidate 1 --out "$tmp/one.patch"
+ratten status --id "$id"
+ratten report --id "$id"
+ratten export --id "$id" --candidate 1 --out "$tmp/one.patch"
 git -C "$repo" apply --check --index "$tmp/one.patch"
 echo "$tmp"
 ```
@@ -96,7 +96,7 @@ node src/cli/main.ts cancel --state <state-dir> --id <run-id>
 
 先落库操作意图，再调用执行器。按租约轮次拒收过期结果。重启后可在步骤边界继续。已发意图缺回执或活跃步骤租约过期均保守记为 unknown，不自动重派。仍有有效租约时 run 可能返回 running，租约到期后再次 run --id 驱动收尾。本地 CLI 没有后台守护进程，真实端已支持整席停止确认，断线后的主动对账仍待补充。
 
-从 Git 原始 blob 按字节恢复基线、写手、测试和审核副本，不执行 .gitattributes 声明的换行或过滤转换。每个席位独立保存 refs/racer/<lane>。
+从 Git 原始 blob 按字节恢复基线、写手、测试和审核副本，不执行 .gitattributes 声明的换行或过滤转换。每个席位独立保存 refs/ratten/<lane>。
 
 示例执行器只支持本机可信测试仓，状态目录由控制程序独占。只支持 UTF-8 文件名。普通文件树上限 2000 文件和 16 MiB，拒绝软链、硬链、子模块、嵌套仓库、node_modules 和常见 .env 文件。只读权限和 Node 权限参数不能提供跨用户或网络隔离，也不能识别任意秘密。离线复跑不要使用生产仓库、真实凭据或不可信配置。示例状态保留在输出目录，复核后可清理。
 

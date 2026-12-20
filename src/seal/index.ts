@@ -31,8 +31,8 @@ export function git(dir: string, args: string[], input?: Buffer | string, index?
       GIT_ALLOW_PROTOCOL: 'file',
       GIT_NO_REPLACE_OBJECTS: '1',
       GIT_TERMINAL_PROMPT: '0',
-      GIT_AUTHOR_NAME: 'Racer',
-      GIT_COMMITTER_NAME: 'Racer',
+      GIT_AUTHOR_NAME: 'Ratten',
+      GIT_COMMITTER_NAME: 'Ratten',
       GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
       GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
       GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z',
@@ -48,7 +48,7 @@ export function resolveBase(repo: string, ref: string) {
 }
 function validateName(name: string) {
   if (!name || name === '.' || name === '..') throw Error('UNSUPPORTED_PATH')
-  if (/^\.git$|^\.env($|\.)|^node_modules$|^\.racer$/i.test(name) || /[\x00-\x1f\\]/.test(name))
+  if (/^\.git$|^\.env($|\.)|^node_modules$|^\.ratten$/i.test(name) || /[\x00-\x1f\\]/.test(name))
     throw Error('UNSUPPORTED_PATH')
 }
 
@@ -201,7 +201,7 @@ export class Vault {
       .toString()
       .trim()
     const patch = sha(bytes)
-    git(this.repo, ['update-ref', 'refs/racer/' + lane, head])
+    git(this.repo, ['update-ref', 'refs/ratten/' + lane, head])
     const temp = join(this.root, randomUUID() + '.tmp')
     writeFileSync(temp, bytes, { mode: 0o600, flag: 'wx' })
     renameSync(temp, join(this.root, patch + '.patch'))

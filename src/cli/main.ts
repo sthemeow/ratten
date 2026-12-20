@@ -15,7 +15,7 @@ async function main() {
   const { values: o } = parseArgs({
     args,
     options: {
-      state: { type: 'string', default: '.racer' },
+      state: { type: 'string', default: '.ratten' },
       repo: { type: 'string' },
       config: { type: 'string', default: 'examples' },
       request: { type: 'string' },

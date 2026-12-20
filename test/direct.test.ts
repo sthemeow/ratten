@@ -24,7 +24,7 @@ const cfg = {
     { name: 'first', agent: 'claude' },
     { name: 'second', agent: 'codex' },
   ],
-  address: 'unix:///srv/racer/ipc/a.sock',
+  address: 'unix:///srv/ratten/ipc/a.sock',
   reserveMiB: 2048,
   extraPerSeatMiB: 1024,
 }
@@ -130,7 +130,7 @@ test('seat may not inherit auth or host filesystem and file transfer refuses esc
   for (const flag of ['--unshare-pid', '--die-with-parent', '--clearenv'])
     assert.ok(setup.includes(flag))
   assert.equal(setup[setup.indexOf('/example') - 1], '--ro-bind')
-  assert.ok(!setup.includes('/srv/racer/ipc'))
+  assert.ok(!setup.includes('/srv/ratten/ipc'))
   for (const path of ['../x', 'a/../../x', '/x', '.git/hook', '.env', 'foo\\x'])
     assert.throws(() => restore(dir, [{ path, executable: false, data: '' }]))
   symlinkSync(file, join(dir, 'x'))
@@ -412,7 +412,7 @@ test('auto selection freezes with the workflow, prefers fewer findings, and rech
   assert.equal(r.automatic, 2)
   assert.ok(engine.patch(id, 2).length)
   const { DatabaseSync } = await import('node:sqlite')
-  const db = new DatabaseSync(join(root, 'engine/racer.db'))
+  const db = new DatabaseSync(join(root, 'engine/ratten.db'))
   try {
     db.exec(
       "DELETE FROM receipt WHERE operation='model.evidence' AND epoch IN (SELECT epoch FROM attempt WHERE step='Y.write')",

@@ -30,8 +30,8 @@ const descriptions: Record<Action, string> = {
 export function manifest(origin: string) {
   return {
     schema: 'raft-agent-manifest.v1',
-    service: 'racer',
-    name: 'Racer',
+    service: 'ratten',
+    name: 'Ratten',
     app_origin: origin,
     execution: { mode: 'http_api', base_url: origin },
     auth: { type: 'login_with_raft', login_url: origin + '/callback' },

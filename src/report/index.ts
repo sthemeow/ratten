@@ -123,7 +123,7 @@ export function render(run: Run) {
             }),
         ]
       : []),
-    (r.mode === 'direct' ? 'Racer pilot ' : 'Racer (simulated) ') +
+    (r.mode === 'direct' ? 'Ratten pilot ' : 'Ratten (simulated) ') +
       r.run_id +
       ' ' +
       r.status +

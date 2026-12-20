@@ -11,7 +11,7 @@ import { accepts, type Pool } from './protocol.ts'
 export const arena = z
   .strictObject({
     version: z.literal(1),
-    address: z.string().regex(/^unix:\/\/\/srv\/racer\/ipc\/[a-zA-Z0-9_-]+\.sock$/),
+    address: z.string().regex(/^unix:\/\/\/srv\/ratten\/ipc\/[a-zA-Z0-9_-]+\.sock$/),
     reserveMiB: z.int().min(1024),
     extraPerSeatMiB: z.int().min(512),
     seats: z

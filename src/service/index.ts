@@ -70,8 +70,8 @@ export function preflight(s: Settings) {
 }
 export async function execution(s: Settings) {
   if (s.cfg.executor.mode === 'simulation') return new FakeExecutor()
-  const peer = uid('orca-racer')
-  if (process.getuid!() !== uid('racer') || process.getuid!() === peer) throw Error('WRONG_USER')
+  const peer = uid('ratten-runner')
+  if (process.getuid!() !== uid('ratten') || process.getuid!() === peer) throw Error('WRONG_USER')
   const remote = await Remote.open(s.cfg.executor.address.slice('unix://'.length), peer)
   const repos = Object.values(s.cfg.pipelines)
 

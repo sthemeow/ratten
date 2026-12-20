@@ -65,7 +65,7 @@ const protectedDefaults = [
   '.circleci',
   '.buildkite',
   '.gitlab',
-  '.racer',
+  '.ratten',
   'ci',
   'test',
   'tests',
@@ -147,7 +147,7 @@ export function compile(
   if (jobs > cfg.limits.jobs) throw Error('OVER_BUDGET')
   const plan = freeze({
     schema: 1,
-    engine: 'racer-r1',
+    engine: 'ratten-r1',
     protectedPaths: [...new Set([...protectedDefaults, ...protectedPaths])].sort(),
     execution,
     repo,

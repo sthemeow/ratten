@@ -31,7 +31,7 @@ test('CLI preview, pin, run, resume, status, report, export and cancel across pr
   cli(...args)
   assert.match(readFileSync(out, 'utf8'), /answer.txt/)
   assert.throws(() => cli(...args))
-  const db = new DatabaseSync(join(state, 'racer.db'))
+  const db = new DatabaseSync(join(state, 'ratten.db'))
   const row = db.prepare("SELECT result FROM step WHERE run=? AND id='Y.test'").get(first.run_id)!
   const proof = JSON.parse(String(row.result))
   const mutate = db.prepare("UPDATE step SET result=? WHERE run=? AND id='Y.test'")
