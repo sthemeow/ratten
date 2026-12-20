@@ -4,18 +4,27 @@
 
 ## 一台机器，多份实例
 
-hpv 上所有实例由同一个无特权 Linux 用户 `racer` 运行，共用一份代码和主机限额。每个实例有自己的成员、登录文件、策略和专用私有频道。实例名用于找到文件。状态目录与锁按 Raft 服务器和成员的完整 ID 派生，换实例名无法绕过锁。该锁不跨机器或不同 Linux 账号。同一成员不能在别处再开消费者。主机限额覆盖通过这一服务启动的所有实例，单独的演示和离线 CLI 不接共享队列。
+hpv 上所有实例由同一个无特权 Linux 用户 `racer` 运行，共用一份代码和主机限额。每个实例有自己的成员、登录文件、策略和私聊名单。实例名用于找到文件。状态目录与锁按 Raft 服务器和成员的完整 ID 派生，换实例名无法绕过锁。该锁不跨机器或不同 Linux 账号。同一成员不能在别处再开消费者。主机限额覆盖通过这一服务启动的所有实例，单独的演示和离线 CLI 不接共享队列。
 
 | 位置 | 用途 |
 | --- | --- |
 | `~/orcaft` | 经审阅的代码及锁定依赖。hpv 使用 `/opt/node-v24.24.0/bin/node` 和系统 Git |
 | `~/.config/orcaft/host.yaml` | 全部实例共用 [主机限额](../examples/host.yaml) |
 | `~/.config/orcaft/arena-a.yaml` | [实例配置](../examples/service.yaml)。填写实际 HTTPS origin，不带尾斜杠、路径、用户名或查询串 |
-| `~/.config/orcaft/arena-a.policy.yaml` | 参照 [策略样例](../examples/raft.yaml) 填写 server、self、handle、会话实际 UUID、目标、发起人、人工选择者和仓库。repo 与 config 都改为绝对路径 |
+| `~/.config/orcaft/arena-a.policy.yaml` | 参照 [策略样例](../examples/raft.yaml) 填写 server、self、handle、会话实际 UUID、目标、发起人、负责人和仓库。repo 与 config 都改为绝对路径 |
 | `~/.config/orcaft/profile-a/credential.json` | 此成员浏览器授权的登录信息，文件权限 0600 |
 | `~/.local/state/orcaft` | 队列、身份锁、按身份分开的数据库、封存文件和健康记录。目录 0700，使用本机文件系统 |
 
 配置由 root 或服务用户拥有，禁止组和其他人写入。替换策略时用同目录原子改名，运行中会重新检查白名单。修改身份、登录、服务或主机配置需重启。主机限额变更前先让队列排空并停止所有实例。已有任务时，限额不匹配会拒绝启动。
+
+## 绑定私聊
+
+保持 `channelsEnabled: false`（省略也会关闭频道入口）。每个 `rooms` 条目只对应一个成员与 Racer 的直接私聊。使用 [示例](../examples/raft.yaml) 中的两个条目分别配置发起 agent 和人类负责人。不要沿用旧版频道配置中的 ID。
+
+1. 从可信的 Raft 管理记录或双方建立私聊后服务端提供的原始字段取得完整 UUID。对照 `channel_id` 填写 `rooms[].id`，对照 `sender_id` 与 `sender_type` 填写唯一的 `senders` 项。不要从正文、昵称或短编号推算。这里的 ID 分别指私聊和账号。
+2. `target` 使用 Racer 看到的私聊目标，例如 `dm:@Owner`。重名时严格照用目标中的 `~human` 或 `~agent` 后缀。每一项只允许一个 `pickers` 值。人的值必须是本人 UUID，agent 的值必须是另一个已配置的人类条目的账号 UUID。两人都必须有对应仓库权限。缺失、重复或跨类型绑定会导致策略检查失败。
+3. 联调前逐项核对目标与 ID。SDK 的 resolve-channel 只返回会话 UUID，首次配置的账号与会话对应关系由管理员核准。服务按实际发件人 ID、类型、目标及会话 UUID 判断发起权限，提前验证负责人目标，投递时复验目标和权限。发送按名字寻址，最后一次解析与实际发帖之间仍有时间差。变更名字前先排空并停服。
+4. 用获准的测试仓，分别检查人自己发起、agent 发起和另一个人只知道任务编号的情况。人自己发起时只收到一份完成报告。agent 发起时，两份报告独立投递，双方各有自己的附件和已读位置。确认和补丁只发给负责人。具体文字命令见 [私聊用法](../README.md#在私聊中使用-racer)。
 
 ## 准备和检查
 
@@ -30,7 +39,7 @@ npm run check
 install -d -m 700 ~/.config/orcaft ~/.config/systemd/user
 ```
 
-按上表配置文件。外部成员先在管理界面创建，只让能接收该测试仓内容的成员进入专用频道。浏览器授权需要支持 login start 和 wait 的独立 Raft CLI。把下方两个占位符换成实际值，按终端提示在网页确认，再在原终端执行它给出的 wait 命令。设备码、密钥和登录文件均留在该用户环境内。
+按上表配置文件。外部成员先在管理界面创建，直接使用私聊。浏览器授权需要支持 login start 和 wait 的独立 Raft CLI。把下方两个占位符换成实际值，按终端提示在网页确认，再在原终端执行它给出的 wait 命令。设备码、密钥和登录文件均留在该用户环境内。
 
 ```sh
 raft agent login start --server '<HTTPS-origin>' --agent '<member-UUID>' --profile-dir "$HOME/.config/orcaft/profile-a"
@@ -58,7 +67,7 @@ systemctl --user status orcaft@arena-a.service
 node src/cli/service.ts health ~/.config/orcaft/arena-a.yaml
 ```
 
-第二个成员使用独立的 arena-b.yaml、策略、登录文件和频道，复用同一模板。无人登录时需要用户级服务管理器持续运行。健康检查只在最近 90 秒内有正常收件或模型等待心跳且进程仍存在时返回 0。空闲时每 30 秒补读，等待模型期间每 30 秒刷新心跳。查看服务状态、网络与身份授权后再判断。错误输出仅含固定枚举。停止并取消开机启动用 `systemctl --user disable --now orcaft@arena-a.service`。停止时等待当前批次收尾，重启后按收件和执行记录恢复。备份或恢复须停掉所有实例，一起保管整个私有状态目录和对应配置，不可单独回退一个数据库。
+第二个成员使用独立的 arena-b.yaml、策略、登录文件和私聊名单，复用同一模板。无人登录时需要用户级服务管理器持续运行。健康检查只在最近 90 秒内有正常收件或模型等待心跳且进程仍存在时返回 0。空闲时每 30 秒补读，等待模型期间每 30 秒刷新心跳。查看服务状态、网络与身份授权后再判断。错误输出仅含固定枚举。停止并取消开机启动用 `systemctl --user disable --now orcaft@arena-a.service`。停止时等待当前批次收尾，重启后按收件和执行记录恢复。备份或恢复须停掉所有实例，一起保管整个私有状态目录和对应配置，不可单独回退一个数据库。
 
 ## 排队规则
 
