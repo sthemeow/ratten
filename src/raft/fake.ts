@@ -4,7 +4,7 @@ import type { Address, File, Identity, Page, Post, RaftPort, Status } from './po
 // A wake can be duplicated or absent. Only check(since) acknowledges durable rows.
 export class FakeRaft implements RaftPort {
   who: Identity
-  queue: Array<{ seq: number }> = []
+  queue: Array<{ seq: number; [key: string]: unknown }> = []
   pages: Array<number | undefined> = []
   statuses: Status[] = []
   files = new Map<string, Uint8Array>()
@@ -42,7 +42,7 @@ export class FakeRaft implements RaftPort {
   }
   async download(id: string) {
     const data = this.files.get(id)
-    if (!data) throw Error('NO_ATTACHMENT')
+    if (!data) return null
     return data
   }
   async upload(to: Address, file: File) {

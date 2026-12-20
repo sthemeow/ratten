@@ -94,6 +94,7 @@ export class SdkRaft implements RaftPort {
   }
   async download(id: string) {
     const r = await this.agent.attachments.download({ attachmentId: id })
+    if (!r.ok && (r.error.code === 'NOT_FOUND' || r.error.status === 404)) return null
     if (!r.ok || r.data.attachmentId !== id) throw Error('DOWNLOAD')
     return r.data.bytes
   }

@@ -153,7 +153,7 @@ export class Bridge {
     let request: unknown = saved?.request
     if (cmd.op !== 'resume') {
       const bytes = await raft.download(cmd.file)
-      if (bytes.length > 65536) return reject()
+      if (!bytes || bytes.length > 65536) return reject()
       try {
         request = requestSchema.parse(yaml(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
       } catch {

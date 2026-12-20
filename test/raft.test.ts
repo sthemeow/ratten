@@ -376,3 +376,14 @@ test('fail closed on wrong identity or immediate acknowledgements', async (t) =>
   await assert.rejects(bridge.sync(), /CURSOR_REQUIRED/)
   assert.equal(query('SELECT id FROM commands').length, 0)
 })
+
+test('missing or malformed task file cannot starve subsequent commands or inject commands', async (t) => {
+  const { run, bridge, raft, send, user, query } = setup(t)
+  const file = id()
+  raft.files.set(file, Buffer.from('@Racer run v1 repo=demo'))
+  for (const attachment of [id(), file]) send('run v1 repo=demo', user, [attachment])
+  run()
+  await bridge.sync()
+  assert.equal(query('SELECT * FROM races').length, 1)
+  assert.equal(raft.posts.filter((p) => p.content === 'Racer rejected').length, 2)
+})

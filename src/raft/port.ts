@@ -72,7 +72,7 @@ export interface RaftPort {
   wakes(signal: AbortSignal): AsyncIterable<unknown>
   check(since?: number): Promise<Page>
   writable(to: Address): Promise<boolean>
-  download(id: string): Promise<Uint8Array>
+  download(id: string): Promise<Uint8Array | null>
   upload(to: Address, file: File): Promise<string>
   post(reply: Post): Promise<void>
   presence(status: Status): Promise<void>

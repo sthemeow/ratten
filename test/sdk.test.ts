@@ -138,7 +138,7 @@ test('real SDK on a synthetic transport: cursor, identity, raw IDs, attachment b
   assert.equal(await port.writable({ ...destination, channel: uuid() }), false)
   for (const state of ['online', 'working', 'error'] as const) await port.presence(state)
   assert.deepEqual(activity, ['online', 'working', 'error'])
-  assert.equal(Buffer.from(await port.download(event.attachments[0].id)).toString(), 'task')
+  assert.equal(Buffer.from((await port.download(event.attachments[0].id))!).toString(), 'task')
   assert.equal(
     await port.upload(destination, { name: 'report.txt', bytes: Buffer.from('hello') }),
     attachment,
