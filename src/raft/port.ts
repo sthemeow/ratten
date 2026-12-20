@@ -27,7 +27,14 @@ export const policySchema = z
       z.strictObject({
         repo: z.string().min(1),
         config: z.string().min(1),
-        protectedPaths: z.array(z.string().regex(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/)).default([]),
+        protectedPaths: z
+          .array(
+            z
+              .string()
+              .regex(/^[A-Za-z0-9_.-]+(?:\/[A-Za-z0-9_.-]+)*$/)
+              .refine((p) => !p.split('/').some((c) => c === '.' || c === '..')),
+          )
+          .default([]),
       }),
     ),
   })
@@ -53,6 +60,7 @@ export const envelope = z.strictObject({
   sender: member,
   content: z.string().max(512),
   attachments: z.array(uuid).max(1),
+  sizeBytes: z.int().nonnegative().optional(),
   mentioned: z.literal(true),
   direct: z.literal(true),
   original: z.literal(true),
@@ -60,13 +68,20 @@ export const envelope = z.strictObject({
 export type Envelope = z.infer<typeof envelope>
 export type Page = {
   messages: unknown[]
+  observed?: unknown[]
   cursor: number | null
   more: boolean
   ack: 'cursor' | 'immediate'
 }
 export type Status = 'online' | 'working' | 'error'
 export type File = { name: 'report.txt' | 'candidate.patch'; bytes: Uint8Array }
-export type Post = Address & { content: string; key: string; attachment?: string; seen: number }
+export type Post = Address & {
+  content: string
+  key: string
+  attachment?: string
+  seen: number
+  exact?: number[]
+}
 export interface RaftPort {
   identity(): Promise<Identity>
   wakes(signal: AbortSignal): AsyncIterable<unknown>
@@ -74,7 +89,7 @@ export interface RaftPort {
   writable(to: Address): Promise<boolean>
   download(id: string): Promise<Uint8Array | null>
   upload(to: Address, file: File): Promise<string>
-  post(reply: Post): Promise<void>
+  post(reply: Post): Promise<void | 'unread' | 'held'>
   presence(status: Status): Promise<void>
 }
 export function roomFor(p: Policy, m: Envelope) {

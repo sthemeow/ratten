@@ -20,6 +20,9 @@ type Options = {
   policy: () => unknown
   now?: () => number
 }
+function isDatabaseError(error: unknown) {
+  return error instanceof Error && 'code' in error && /^(ERR_SQLITE|SQLITE_)/.test(String(error.code))
+}
 const rejected = 'Racer rejected'
 const expiryMs = 15 * 60 * 1000
 function report(engine: RaceEngine, id: string) {
@@ -83,7 +86,21 @@ export class Bridge {
       }
       if (commands.length && (batch.cursor === null || commands.some((c) => c.m.seq > batch.cursor!)))
         throw Error('MISSING_CURSOR')
-      this.journal.ingest(commands, batch.cursor)
+      const marks = []
+      for (const value of batch.observed ?? batch.messages) {
+        if (!value || typeof value !== 'object') continue
+        const { channel, target, seq } = value as Partial<Envelope>
+        if (
+          typeof channel === 'string' &&
+          typeof target === 'string' &&
+          typeof seq === 'number' &&
+          Number.isSafeInteger(seq) &&
+          seq > 0 &&
+          p.rooms.some((r) => r.id === channel && r.target === target)
+        )
+          marks.push({ channel, target, seq })
+      }
+      this.journal.ingest(commands, batch.cursor, marks)
       // The next check acknowledges only a committed page. Never infer a cursor from a hint.
       if (!batch.more && (!batch.messages.length || batch.cursor === since)) return
       if (batch.cursor === null || batch.cursor === since) throw Error('STALLED_CURSOR')
@@ -111,31 +128,36 @@ export class Bridge {
     const reject = () => finish({ m, content: rejected })
     if (!this.allowed(m) || !(await raft.writable(m))) return finish()
     if ('run' in cmd) {
-      const r = db.get('races', cmd.run)
-      if (!r || !this.allowed(m, r)) return finish()
-      const reply = (content: string, file?: Out['file']) => finish({ m, content, file, race: r.id })
-      const s = engine.status(r.id)
-      if (cmd.op === 'cancel') {
-        const state = engine.cancel(r.id)
-        return reply('Racer ' + r.id + ' ' + state.status)
-      }
-      if (cmd.op === 'status' || cmd.op === 'report') {
-        return reply(
-          'Racer ' + r.id + ' ' + s.status + ' eligible=' + s.eligible,
-          cmd.op === 'report' ? report(engine, r.id) : undefined,
-        )
-      }
-      if (!('candidate' in cmd)) return finish()
-      if (s.outcome !== 'complete' || s.candidates[cmd.candidate - 1]?.status !== 'eligible')
+      try {
+        const r = db.get('races', cmd.run)
+        if (!r || !this.allowed(m, r)) return finish()
+        const reply = (content: string, file?: Out['file']) => finish({ m, content, file, race: r.id })
+        const s = engine.status(r.id)
+        if (cmd.op === 'cancel') {
+          const state = engine.cancel(r.id)
+          return reply('Racer ' + r.id + ' ' + state.status)
+        }
+        if (cmd.op === 'status' || cmd.op === 'report') {
+          return reply(
+            'Racer ' + r.id + ' ' + s.status + ' eligible=' + s.eligible,
+            cmd.op === 'report' ? report(engine, r.id) : undefined,
+          )
+        }
+        if (!('candidate' in cmd)) return finish()
+        if (s.outcome !== 'complete' || s.candidates[cmd.candidate - 1]?.status !== 'eligible')
+          return reject()
+        const bytes = engine.patch(r.id, cmd.candidate)
+        const label = 'Racer ' + r.id + ' candidate=' + cmd.candidate
+        if (cmd.op === 'pick') {
+          if (m.sender.type !== 'human' || !roomFor(this.config(), m)?.pickers.includes(m.sender.id))
+            return finish()
+          return db.pick(r.id, cmd.candidate, sha(bytes), m) ? reply(label + ' selected') : reject()
+        }
+        return reply(label + ' exported', { name: 'candidate.patch', bytes })
+      } catch (error) {
+        if (isDatabaseError(error)) throw error
         return reject()
-      const bytes = engine.patch(r.id, cmd.candidate)
-      const label = 'Racer ' + r.id + ' candidate=' + cmd.candidate
-      if (cmd.op === 'pick') {
-        if (m.sender.type !== 'human' || !roomFor(this.config(), m)?.pickers.includes(m.sender.id))
-          return finish()
-        return db.pick(r.id, cmd.candidate, sha(bytes), m) ? reply(label + ' selected') : reject()
       }
-      return reply(label + ' exported', { name: 'candidate.patch', bytes })
     }
     const saved = cmd.op === 'resume' ? db.get('previews', cmd.plan) : undefined
     if (
@@ -152,6 +174,7 @@ export class Bridge {
     if (!roomFor(this.config(), m)?.repositories.includes(alias)) return finish()
     let request: unknown = saved?.request
     if (cmd.op !== 'resume') {
+      if (m.sizeBytes !== undefined && m.sizeBytes > 65536) return reject()
       const bytes = await raft.download(cmd.file)
       if (!bytes || bytes.length > 65536) return reject()
       try {
@@ -168,7 +191,8 @@ export class Bridge {
       let hash: string
       try {
         hash = engine.preview(input).plan_sha256
-      } catch {
+      } catch (e) {
+        if (isDatabaseError(e)) throw e
         return reject()
       }
       const preview = db.preview(m.id, { m, alias, request, hash, expires: now() + expiryMs })
@@ -180,7 +204,7 @@ export class Bridge {
     try {
       id = engine.start({ ...input, key, principal, expected: saved?.hash })
     } catch (e) {
-      if (e instanceof Error && 'code' in e && String(e.code).startsWith('ERR_SQLITE')) throw e
+      if (isDatabaseError(e)) throw e
       return reject()
     }
     db.bind({ id, m, alias, repository: sha(canonical(repo)) })
@@ -208,10 +232,11 @@ export class Bridge {
     }
     return progress
   }
-  private async flush() {
+  private async flush(deferred: Set<string>) {
     const { raft } = this.options
     for (const out of this.journal.messages()) {
       const { m, key, race, content, file, alias } = out
+      if (deferred.has(key)) continue
       const r = race ? this.journal.get('races', race) : undefined
       const valid = () =>
         this.allowed(m, r) &&
@@ -232,13 +257,39 @@ export class Bridge {
         this.journal.settle(key, true)
         continue
       }
-      await raft.post({ channel: m.channel, target: m.target, key, content, attachment, seen: m.seq })
+      const send = () => {
+        const exact = this.journal.seen(m)
+        return raft.post({
+          channel: m.channel,
+          target: m.target,
+          key,
+          content,
+          attachment,
+          seen: exact.at(-1)!,
+          exact,
+        })
+      }
+      let held = await send()
+      if (held === 'unread') {
+        await this.receive()
+        for (const incoming of this.journal.pending('commands')) await this.process(incoming)
+        if (!valid() || !(await raft.writable(m)) || !valid()) {
+          this.journal.settle(key, true)
+          continue
+        }
+        held = await send()
+      }
+      if (held) {
+        deferred.add(key)
+        continue
+      }
       this.journal.settle(key)
     }
   }
   private async drain() {
     const { raft } = this.options
     await this.authenticate()
+    const deferred = new Set<string>()
     try {
       await this.receive()
       const active = () =>
@@ -247,19 +298,19 @@ export class Bridge {
         this.journal.messages().length
       if (active()) await raft.presence('working')
       for (const incoming of this.journal.pending('commands')) await this.process(incoming)
-      await this.flush()
+      await this.flush(deferred)
       while (await this.advance()) {
-        await this.flush()
+        await this.flush(deferred)
         // A new hint may arrive while one batch is in flight. Check the
         // durable inbox before issuing the next batch (especially cancel).
         if (this.dirty) {
           this.dirty = false
           await this.receive()
           for (const incoming of this.journal.pending('commands')) await this.process(incoming)
-          await this.flush()
+          await this.flush(deferred)
         }
       }
-      await this.flush()
+      await this.flush(deferred)
       await raft.presence(active() ? 'working' : 'online')
     } catch (e) {
       await raft.presence('error').catch(() => {})

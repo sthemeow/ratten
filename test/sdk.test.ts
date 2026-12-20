@@ -2,7 +2,7 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID as uuid } from 'node:crypto'
 import { projectRaftMessage } from '@botiverse/raft-sdk/agent'
-import { SdkRaft, fromSdk } from '../src/raft/sdk.ts'
+import { SdkRaft, requestUrl, fromSdk } from '../src/raft/sdk.ts'
 const event = {
   message_id: uuid(),
   seq: 8,
@@ -145,7 +145,14 @@ test('real SDK on a synthetic transport: cursor, identity, raw IDs, attachment b
   )
   await port.post({ ...destination, seen: 8, content: 'Racer', key, attachment })
   assert.deepEqual(contents, [
-    { target, content: 'Racer', attachmentIds: [attachment], idempotencyKey: key, seenExactSeqs: [8] },
+    {
+      target,
+      content: 'Racer',
+      attachmentIds: [attachment],
+      idempotencyKey: key,
+      seenExactSeqs: [8],
+      seenCards: { channel: null },
+    },
   ])
   assert.ok(urls.includes('/upload'))
 })
@@ -169,4 +176,90 @@ test('reject channel remapping during SDK upload before sending bytes', async ()
   )
   assert.equal(calls, 2)
   assert.equal(uploads, 0)
+})
+test('card-only hold attests the actual channel card and retries once, unread requires inbox first', async () => {
+  for (const kind of ['card', 'mixed', 'unread', 'persistent']) {
+    const bodies: Record<string, any>[] = []
+    const port = new SdkRaft({
+      serverUrl: 'https://offline.invalid',
+      credential: 'sk_agent_' + uuid(),
+      fetch: async (input, init) => {
+        if (requestUrl(input).endsWith('/resolve-channel'))
+          return Response.json({ channelId: event.channel_id })
+        bodies.push(JSON.parse(String(init!.body)))
+        if (kind === 'card' && bodies.length === 2)
+          return Response.json({ ok: true, state: 'sent', messageId: uuid() })
+        const unread = kind === 'mixed' || kind === 'unread'
+        return Response.json({
+          ok: true,
+          state: 'held',
+          holdReasons: [
+            ...(kind === 'unread' ? [] : ['channel_card']),
+            ...(unread ? ['unread_messages'] : []),
+          ],
+          channelCard:
+            kind === 'unread'
+              ? undefined
+              : { id: event.channel_id, name: 'arena', description: 'rules', type: 'private' },
+          heldMessages: [],
+          newMessageCount: unread ? 1 : 0,
+        })
+      },
+    })
+    const key = uuid()
+    const result = await port.post({
+      channel: event.channel_id,
+      target: '#arena',
+      key,
+      seen: 10,
+      exact: [8, 10],
+      content: 'Racer',
+    })
+    if (kind === 'mixed' || kind === 'unread') {
+      assert.equal(result, 'unread')
+      assert.equal(bodies.length, 1)
+      continue
+    }
+    assert.equal(result, kind === 'card' ? undefined : 'held')
+    assert.equal(bodies.length, 2)
+    assert.ok(bodies[1].seenCards.channel)
+    assert.equal(bodies[1].idempotencyKey, key)
+    assert.deepEqual(bodies[1].seenExactSeqs, [8, 10])
+    assert.equal(bodies[1].seenUpToSeq, undefined)
+  }
+})
+test('resolve guard handles every fetch input, SDK attachment permission errors are terminal', async () => {
+  const url = 'https://offline.invalid/internal/agent-api/resolve-channel'
+  for (const input of [url, new URL(url), new Request(url)]) assert.equal(requestUrl(input), url)
+  const port = new SdkRaft({
+    serverUrl: 'https://offline.invalid',
+    credential: 'sk_agent_' + uuid(),
+    fetch: async () => Response.json({ error: 'Forbidden' }, { status: 403 }),
+  })
+  assert.equal(await port.download(uuid()), null)
+  const m = projectRaftMessage({
+    ...event,
+    attachments: [{ ...event.attachments[0], sizeBytes: 70000 }],
+  })!
+  assert.equal(fromSdk(m)?.sizeBytes, 70000)
+})
+test('missing size and chunked response still enforce the task cap', async () => {
+  let cancelled = false
+  const port = new SdkRaft({
+    serverUrl: 'https://offline.invalid',
+    credential: 'sk_agent_' + uuid(),
+    fetch: async () =>
+      new Response(
+        new ReadableStream({
+          pull(c) {
+            c.enqueue(new Uint8Array(40000))
+          },
+          cancel() {
+            cancelled = true
+          },
+        }),
+      ),
+  })
+  assert.equal(await port.download(uuid()), null)
+  assert.equal(cancelled, true)
 })

@@ -51,11 +51,17 @@ export class FakeRaft implements RaftPort {
     this.uploads.push({ channel: to.channel, target: to.target, file })
     return id
   }
-  async post(reply: Post) {
+  async post(reply: Post): Promise<void | 'unread' | 'held'> {
     if (this.revoked) throw Error('REVOKED')
     const prior = this.posts.find((p) => p.key === reply.key)
     if (!prior) this.posts.push({ ...reply })
-    else if (JSON.stringify(prior) !== JSON.stringify(reply)) throw Error('REUSED_KEY')
+    else if (
+      prior.attachment !== reply.attachment ||
+      prior.content !== reply.content ||
+      prior.channel !== reply.channel ||
+      prior.target !== reply.target
+    )
+      throw Error('REUSED_KEY')
     if (this.lostResponse) {
       this.lostResponse = false
       throw Error('LOST')

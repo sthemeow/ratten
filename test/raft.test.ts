@@ -9,7 +9,7 @@ import { Engine } from '../src/engine/index.ts'
 import { FakeOrca } from '../src/executor/fake.ts'
 import { Bridge } from '../src/raft/index.ts'
 import { FakeRaft } from '../src/raft/fake.ts'
-import { type Envelope, type Policy } from '../src/raft/port.ts'
+import { policySchema, type Envelope, type Policy } from '../src/raft/port.ts'
 
 function setup(t: TestContext) {
   const { source, root } = fixture(t)
@@ -386,4 +386,92 @@ test('missing or malformed task file cannot starve subsequent commands or inject
   await bridge.sync()
   assert.equal(query('SELECT * FROM races').length, 1)
   assert.equal(raft.posts.filter((p) => p.content === 'Racer rejected').length, 2)
+})
+test('after restart replies attest committed chat in their own room only', async (t) => {
+  const { run, send, user, bridge, restart, raft } = setup(t)
+  run()
+  send('chat', user, [], { mentioned: false, direct: false, content: 'ordinary chat' })
+  send('other', user, [], { channel: id(), target: '#other' })
+  const presence = raft.presence.bind(raft)
+  raft.presence = async (status) => {
+    if (status === 'working') throw Error('CRASH')
+  }
+  await assert.rejects(bridge.sync(), /CRASH/)
+  assert.equal(raft.queue.length, 0)
+  raft.presence = presence
+  await restart().sync()
+  assert.deepEqual(raft.posts[0].exact, [1, 2])
+  assert.equal(raft.posts[0].seen, 2)
+})
+test('unread hold drains new cancel before retry or execution, persistent holds do not block later output', async (t) => {
+  const { run, send, bridge, raft, executor, restart } = setup(t)
+  const post = raft.post.bind(raft)
+  let held = ''
+  let attempts = 0
+  raft.post = async (reply) => {
+    if (!held) {
+      held = reply.key
+      send('cancel run=' + reply.content.split(' ')[1])
+      return 'unread'
+    }
+    if (reply.key === held) {
+      attempts++
+      assert.deepEqual(reply.exact, [1, 2])
+      return 'held'
+    }
+    return post(reply)
+  }
+  run()
+  await bridge.sync()
+  assert.equal(executor.calls.length, 0)
+  assert.equal(attempts, 1)
+  assert.ok(raft.posts.some((r) => r.content.endsWith(' cancelled')))
+  raft.post = post
+  await restart().sync()
+  assert.equal(raft.posts.filter((r) => r.key === held).length, 1)
+})
+test('failed engine commands settle with fixed rejection, DB errors survive for replay', async (t) => {
+  const { run, send, bridge, raft, engine, query, runId, picker, restart } = setup(t)
+  run()
+  await bridge.sync()
+  const rid = runId()
+  const saved = engine.status.bind(engine)
+  const fail = () => {
+    throw Error('snapshot_invalid @user #tag')
+  }
+  engine.patch = fail
+  engine.report = fail
+  engine.cancel = fail
+  engine.status = () => {
+    engine.status = saved
+    return fail()
+  }
+  for (const op of ['status', 'report', 'cancel', 'export', 'pick', 'status'])
+    send(op + ' run=' + rid + (['pick', 'export'].includes(op) ? ' candidate=1' : ''), picker)
+  await bridge.sync()
+  assert.equal(raft.posts.filter((p) => p.content === 'Racer rejected').length, 5)
+  assert.match(raft.posts.at(-1)!.content, /complete eligible=/)
+  assert.equal(query('SELECT * FROM commands WHERE done=0').length, 0)
+  engine.status = () => {
+    throw Object.assign(Error('database'), { code: 'ERR_SQLITE_ERROR' })
+  }
+  send('status run=' + rid)
+  await assert.rejects(bridge.sync(), /database/)
+  assert.equal(query('SELECT * FROM commands WHERE done=0').length, 1)
+  engine.status = saved
+  await restart().sync()
+  assert.equal(query('SELECT * FROM commands WHERE done=0').length, 0)
+})
+test('invalid protected path segments and oversized metadata rejected before download', async (t) => {
+  const { policy, run, bridge, raft } = setup(t)
+  run({ sizeBytes: 65537 })
+  raft.download = async () => {
+    throw Error('should not fetch')
+  }
+  await bridge.sync()
+  assert.equal(raft.posts[0].content, 'Racer rejected')
+  for (const bad of ['../escape', 'test/.', './x', 'test/../x', '.', '..']) {
+    policy.repositories.demo.protectedPaths = [bad]
+    assert.equal(policySchema.safeParse(policy).success, false)
+  }
 })

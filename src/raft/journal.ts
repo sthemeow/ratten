@@ -17,6 +17,7 @@ export class Journal {
     PRAGMA journal_mode=WAL;
     PRAGMA synchronous=FULL;
     CREATE TABLE IF NOT EXISTS position (slot INTEGER PRIMARY KEY CHECK(slot=1), server TEXT, self TEXT, cursor INTEGER);
+    CREATE TABLE IF NOT EXISTS observed(channel TEXT,target TEXT,seq INTEGER,PRIMARY KEY(channel,target,seq));
     CREATE TABLE IF NOT EXISTS commands(id TEXT PRIMARY KEY,data TEXT NOT NULL,done INTEGER DEFAULT 0);
     CREATE TABLE IF NOT EXISTS previews(id TEXT PRIMARY KEY,data TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS races(id TEXT PRIMARY KEY,data TEXT NOT NULL,done INTEGER DEFAULT 0);
@@ -51,8 +52,20 @@ export class Journal {
   cursor() {
     return this.db.prepare('SELECT cursor FROM position').get()!.cursor as number | null
   }
-  ingest(commands: Incoming[], next: number | null) {
+  seen(m: Envelope) {
+    const rows = this.db
+      .prepare('SELECT seq FROM observed WHERE channel=? AND target=? ORDER BY seq DESC LIMIT 2499')
+      .all(m.channel, m.target)
+    return [...new Set([m.seq, ...rows.map((r) => Number(r.seq))])].sort((a, b) => a - b)
+  }
+  ingest(
+    commands: Incoming[],
+    next: number | null,
+    observed: Pick<Envelope, 'channel' | 'target' | 'seq'>[],
+  ) {
     this.tx(() => {
+      const mark = this.db.prepare('INSERT OR IGNORE INTO observed VALUES (?,?,?)')
+      for (const m of observed) mark.run(m.channel, m.target, m.seq)
       const save = this.db.prepare('INSERT OR IGNORE INTO commands(id,data) VALUES(?,?)')
       for (const c of commands) save.run(c.m.id, JSON.stringify(c))
       if (next !== null) {

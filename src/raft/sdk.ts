@@ -46,6 +46,7 @@ export function fromSdk(m: RaftMessage) {
     sender: { id: r.sender_id, type: r.sender_type },
     content: r.content,
     attachments: (r.attachments ?? []).map((a) => a.id),
+    sizeBytes: r.attachments?.[0]?.sizeBytes ?? r.attachments?.[0]?.size_bytes,
     mentioned: true,
     direct: true,
     original: true,
@@ -53,6 +54,9 @@ export function fromSdk(m: RaftMessage) {
   return parsed.success ? parsed.data : null
 }
 
+export function requestUrl(input: Parameters<typeof fetch>[0]) {
+  return typeof input === 'string' ? input : input instanceof URL ? input.href : input.url
+}
 type Options = { serverUrl: string; credential: string; fetch?: typeof fetch }
 export class SdkRaft implements RaftPort {
   private agent: ReturnType<typeof createRaftAgent>
@@ -63,7 +67,8 @@ export class SdkRaft implements RaftPort {
     const url = new URL(options.serverUrl)
     if (url.protocol !== 'https:' || url.origin !== options.serverUrl) throw Error('INVALID_ORIGIN')
     this.options = { ...options }
-    this.agent = createRaftAgent(options)
+    this.agent = createRaftAgent({ ...options, conversationCards: true })
+    this.agent.frontier.setContext('racer')
     this.client = createRaftClient(options)
   }
   async identity() {
@@ -79,6 +84,9 @@ export class SdkRaft implements RaftPort {
     if (!r.ok) throw Error('INBOX')
     return {
       messages: r.data.messages.map(fromSdk),
+      observed: r.data.messages
+        .filter((m) => !m.raw.body_cut)
+        .map((m) => ({ channel: m.raw.channel_id, target: m.target, seq: m.seq })),
       cursor: r.data.cursor,
       more: r.data.hasMore,
       ack: r.data.ackMode,
@@ -93,8 +101,41 @@ export class SdkRaft implements RaftPort {
     return r.data.channelId === to.channel
   }
   async download(id: string) {
-    const r = await this.agent.attachments.download({ attachmentId: id })
-    if (!r.ok && (r.error.code === 'NOT_FOUND' || r.error.status === 404)) return null
+    // The SDK materializes the entire response. Bound it before handing it
+    // back, including chunked transfers without any size metadata.
+    let tooLarge = false
+    const downloadAgent = createRaftAgent({
+      ...this.options,
+      fetch: async (input, init) => {
+        const response = await (this.options.fetch ?? fetch)(input, init)
+        if (!response.ok || !response.body) return response
+        const reader = response.body.getReader()
+        const chunks: Uint8Array[] = []
+        let size = 0
+        while (true) {
+          const { value, done } = await reader.read()
+          if (done) break
+          size += value.byteLength
+          if (size > 65536) {
+            tooLarge = true
+            void reader.cancel().catch(() => {})
+            return new Response(null, { status: 413 })
+          }
+          chunks.push(value)
+        }
+        return new Response(Buffer.concat(chunks), { headers: response.headers })
+      },
+    })
+    const r = await downloadAgent.attachments.download({ attachmentId: id })
+    if (tooLarge) return null
+    if (
+      !r.ok &&
+      (r.error.code === 'NOT_FOUND' ||
+        r.error.status === 404 ||
+        r.error.status === 403 ||
+        r.error.code === 'SCOPE_DENIED')
+    )
+      return null
     if (!r.ok || r.data.attachmentId !== id) throw Error('DOWNLOAD')
     return r.data.bytes
   }
@@ -107,7 +148,7 @@ export class SdkRaft implements RaftPort {
       fetch: async (input, init) => {
         const response = await (this.options.fetch ?? fetch)(input, init)
         if (
-          String(input) === this.options.serverUrl + '/internal/agent-api/resolve-channel' &&
+          requestUrl(input) === this.options.serverUrl + '/internal/agent-api/resolve-channel' &&
           response.ok
         ) {
           const data = (await response.clone().json()) as { channelId?: string }
@@ -125,17 +166,44 @@ export class SdkRaft implements RaftPort {
     if (!r.ok) throw Error('UPLOAD')
     return r.data.id
   }
-  async post(p: Post) {
-    if (!(await this.writable(p))) throw Error('REVOKED')
-    this.agent.frontier.recordExact(p.target, [p.seen])
-    const r = await this.agent.messages.send({
-      target: p.target,
-      content: p.content,
-      idempotencyKey: p.key,
-      attachmentIds: p.attachment ? [p.attachment] : undefined,
-      mentions: [],
-    })
-    if (!r.ok || r.state !== 'sent') throw Error('SEND_PENDING')
+  async post(p: Post): Promise<void | 'unread' | 'held'> {
+    const seqs = p.exact ?? [p.seen]
+    this.agent.frontier.recordExact(p.target, seqs)
+    for (let attempt = 0; attempt < 2; attempt++) {
+      if (!(await this.writable(p))) throw Error('REVOKED')
+      const r = await this.agent.messages.send({
+        target: p.target,
+        content: p.content,
+        idempotencyKey: p.key,
+        attachmentIds: p.attachment ? [p.attachment] : undefined,
+        mentions: [],
+        seen: { exactSeqs: seqs },
+      })
+      if (!r.ok) throw Error('SEND_PENDING')
+      if (r.state === 'sent') return
+      const h = r.interrupt
+      if (
+        h.reason === 'unread_messages' ||
+        h.newMessageCount ||
+        h.heldMessages.length ||
+        h.omittedMessageCount
+      )
+        return 'unread'
+      if (
+        attempt ||
+        h.reason !== 'unseen_card' ||
+        h.withheld ||
+        !h.contextComplete ||
+        !h.cards?.channel ||
+        h.cards.peer ||
+        h.target !== p.target
+      )
+        return 'held'
+      // This program consumes the channel card only. Never attest a message
+      // boundary inferred from a hold response, even if one was supplied.
+      this.agent.frontier.recordHeld({ ...h, seenUpToSeq: null })
+    }
+    return 'held'
   }
   // raft-agent-status.v1 uses the activity ingest. It is not an /agent SDK method.
   async presence(status: Status) {
