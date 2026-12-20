@@ -1,0 +1,16 @@
+version: 1
+lanes:
+  - {id: X, author: alpha, reviewers: [beta]}
+  - {id: Y, author: beta, reviewers: [alpha]}
+allow: [formatRetries]
+steps:
+  write: []
+  seal: [write]
+  test: [seal]
+  review: [test]
+  report: [test, review]
+prompts: {write: write, review: review}
+suite: smoke
+formatRetries: 1
+limits: {jobs: 6, parallel: 2, stepMs: 15000, runMs: 90000}
+blockOn: major
