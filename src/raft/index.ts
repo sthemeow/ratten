@@ -1,0 +1,270 @@
+import { requestSchema, yaml } from '../config/index.ts'
+import { canonical, sha } from '../plan/index.ts'
+import { parseCommand } from './commands.ts'
+import { Journal, type Incoming, type Out, type Race } from './journal.ts'
+import {
+  envelope,
+  policySchema,
+  roomFor,
+  sameSender,
+  uuid,
+  type Envelope,
+  type RaceEngine,
+  type RaftPort,
+} from './port.ts'
+
+type Options = {
+  file: string
+  raft: RaftPort
+  engine: RaceEngine
+  policy: () => unknown
+  now?: () => number
+}
+const rejected = 'Racer rejected'
+const expiryMs = 15 * 60 * 1000
+function report(engine: RaceEngine, id: string) {
+  return { name: 'report.txt' as const, bytes: Buffer.from(engine.report(id)) }
+}
+// Single consumer per external identity. Calls to sync() are serialized. The SDK
+// frontier is not our acknowledgement cursor and an SSE event has no command body.
+export class Bridge {
+  private options: Options
+  private journal: Journal
+  private chain = Promise.resolve()
+  private identity
+  constructor(options: Options) {
+    this.options = options
+    const { server, self, handle } = policySchema.parse(options.policy())
+    this.identity = { server, self, handle }
+    this.journal = new Journal(options.file, this.identity)
+  }
+  close() {
+    this.journal.close()
+  }
+  private config() {
+    const p = policySchema.parse(this.options.policy())
+    if (
+      p.self !== this.identity.self ||
+      p.server !== this.identity.server ||
+      p.handle !== this.identity.handle
+    )
+      throw Error('IDENTITY')
+    return p
+  }
+  private async authenticate() {
+    const who = await this.options.raft.identity()
+    if (
+      who.self !== this.identity.self ||
+      who.server !== this.identity.server ||
+      who.handle !== this.identity.handle
+    )
+      throw Error('IDENTITY')
+  }
+  private async receive() {
+    const { raft } = this.options
+    for (let page = 0; page < 100; page++) {
+      const since = this.journal.cursor()
+      const batch = await raft.check(since ?? undefined)
+      if (batch.ack !== 'cursor') throw Error('CURSOR_REQUIRED')
+      const p = this.config()
+      const commands: Incoming[] = []
+      for (const raw of batch.messages) {
+        const parsed = envelope.safeParse(raw)
+        if (!parsed.success) continue
+        const m = parsed.data
+        const room = roomFor(p, m)
+        if (!room) continue
+        const cmd = parseCommand(m, p.handle)
+        if (!cmd) continue
+        if (cmd.op === 'pick' && (m.sender.type !== 'human' || !room.pickers.includes(m.sender.id)))
+          continue
+        commands.push({ m, cmd })
+      }
+      if (commands.length && (batch.cursor === null || commands.some((c) => c.m.seq > batch.cursor!)))
+        throw Error('MISSING_CURSOR')
+      this.journal.ingest(commands, batch.cursor)
+      // The next check acknowledges only a committed page. Never infer a cursor from a hint.
+      if (!batch.more && (!batch.messages.length || batch.cursor === since)) return
+      if (batch.cursor === null || batch.cursor === since) throw Error('STALLED_CURSOR')
+    }
+  }
+  private allowed(m: Envelope, r?: Race) {
+    const p = this.config(),
+      room = roomFor(p, m)
+    if (!room) return false
+    if (!r) return true
+    return (
+      r.m.channel === m.channel &&
+      r.m.target === m.target &&
+      !!roomFor(p, r.m) &&
+      room.repositories.includes(r.alias) &&
+      sha(canonical(p.repositories[r.alias])) === r.repository &&
+      (sameSender(m, r.m) || (m.sender.type === 'human' && room.pickers.includes(m.sender.id)))
+    )
+  }
+  private async process({ m, cmd }: Incoming) {
+    const { engine, raft } = this.options
+    const now = this.options.now ?? Date.now
+    const db = this.journal
+    const finish = (out?: Out) => db.finish('commands', m.id, out)
+    const reject = () => finish({ m, content: rejected })
+    if (!this.allowed(m) || !(await raft.writable(m))) return finish()
+    if ('run' in cmd) {
+      const r = db.get('races', cmd.run)
+      if (!r || !this.allowed(m, r)) return finish()
+      const reply = (content: string, file?: Out['file']) => finish({ m, content, file, race: r.id })
+      const s = engine.status(r.id)
+      if (cmd.op === 'cancel') {
+        const state = engine.cancel(r.id)
+        return reply('Racer ' + r.id + ' ' + state.status)
+      }
+      if (cmd.op === 'status' || cmd.op === 'report') {
+        return reply(
+          'Racer ' + r.id + ' ' + s.status + ' eligible=' + s.eligible,
+          cmd.op === 'report' ? report(engine, r.id) : undefined,
+        )
+      }
+      if (!('candidate' in cmd)) return finish()
+      if (s.outcome !== 'complete' || s.candidates[cmd.candidate - 1]?.status !== 'eligible')
+        return reject()
+      const bytes = engine.patch(r.id, cmd.candidate)
+      const label = 'Racer ' + r.id + ' candidate=' + cmd.candidate
+      if (cmd.op === 'pick') {
+        if (m.sender.type !== 'human' || !roomFor(this.config(), m)?.pickers.includes(m.sender.id))
+          return finish()
+        return db.pick(r.id, cmd.candidate, sha(bytes), m) ? reply(label + ' selected') : reject()
+      }
+      return reply(label + ' exported', { name: 'candidate.patch', bytes })
+    }
+    const saved = cmd.op === 'resume' ? db.get('previews', cmd.plan) : undefined
+    if (
+      cmd.op === 'resume' &&
+      (!saved ||
+        saved.m.channel !== m.channel ||
+        saved.m.target !== m.target ||
+        !sameSender(m, saved.m) ||
+        saved.expires <= now() ||
+        saved.hash !== cmd.expected)
+    )
+      return reject()
+    const alias = cmd.op === 'resume' ? saved!.alias : cmd.repo
+    if (!roomFor(this.config(), m)?.repositories.includes(alias)) return finish()
+    let request: unknown = saved?.request
+    if (cmd.op !== 'resume') {
+      const bytes = await raft.download(cmd.file)
+      if (bytes.length > 65536) return reject()
+      try {
+        request = requestSchema.parse(yaml(new TextDecoder('utf-8', { fatal: true }).decode(bytes)))
+      } catch {
+        return reject()
+      }
+    }
+    const p = this.config()
+    if (!roomFor(p, m)?.repositories.includes(alias)) return finish()
+    const repo = p.repositories[alias]
+    const input = { ...repo, request }
+    if (cmd.op === 'plan') {
+      let hash: string
+      try {
+        hash = engine.preview(input).plan_sha256
+      } catch {
+        return reject()
+      }
+      const preview = db.preview(m.id, { m, alias, request, hash, expires: now() + expiryMs })
+      return finish({ m, content: 'Racer plan=' + m.id + ' expected=' + preview.hash, alias })
+    }
+    const principal = [p.server, p.self, m.channel, m.sender.type, m.sender.id].join('/')
+    const key = cmd.op === 'resume' ? 'plan/' + cmd.plan : cmd.key ? 'key/' + cmd.key : 'message/' + m.id
+    let id: string
+    try {
+      id = engine.start({ ...input, key, principal, expected: saved?.hash })
+    } catch (e) {
+      if (e instanceof Error && 'code' in e && String(e.code).startsWith('ERR_SQLITE')) throw e
+      return reject()
+    }
+    db.bind({ id, m, alias, repository: sha(canonical(repo)) })
+    finish({ m, race: id, content: 'Racer ' + id + ' accepted' })
+  }
+  private async advance() {
+    const { engine, raft } = this.options
+    let progress = false
+    for (const r of this.journal.pending('races')) {
+      if (!this.allowed(r.m, r) || !(await raft.writable(r.m))) {
+        engine.cancel(r.id)
+        this.journal.finish('races', r.id)
+        continue
+      }
+      if (!this.allowed(r.m, r)) continue
+      if (await engine.tick(r.id)) progress = true
+      const s = engine.status(r.id)
+      if (s.outcome !== null)
+        this.journal.finish('races', r.id, {
+          m: r.m,
+          race: r.id,
+          content: 'Racer ' + r.id + ' ' + s.status + ' eligible=' + s.eligible,
+          file: report(engine, r.id),
+        })
+    }
+    return progress
+  }
+  private async flush() {
+    const { raft } = this.options
+    for (const out of this.journal.messages()) {
+      const { m, key, race, content, file, alias } = out
+      const r = race ? this.journal.get('races', race) : undefined
+      const valid = () =>
+        this.allowed(m, r) &&
+        (!race || !!r) &&
+        (!alias || roomFor(this.config(), m)?.repositories.includes(alias))
+      if (!valid() || !(await raft.writable(m)) || !valid()) {
+        this.journal.settle(key, true)
+        continue
+      }
+      // Fail closed even if a future engine includes a user-supplied field in its summary.
+      if (!/^[a-zA-Z0-9_ =-]{1,256}$/.test(content)) throw Error('UNSAFE_REPLY')
+      let attachment = out.attachment
+      if (file && !attachment) {
+        attachment = uuid.parse(await raft.upload(m, file))
+        this.journal.uploaded(key, attachment)
+      }
+      if (!valid() || !(await raft.writable(m)) || !valid()) {
+        this.journal.settle(key, true)
+        continue
+      }
+      await raft.post({ channel: m.channel, target: m.target, key, content, attachment, seen: m.seq })
+      this.journal.settle(key)
+    }
+  }
+  private async drain() {
+    const { raft } = this.options
+    await this.authenticate()
+    try {
+      await this.receive()
+      const active = () =>
+        this.journal.pending('commands').length +
+        this.journal.pending('races').length +
+        this.journal.messages().length
+      if (active()) await raft.presence('working')
+      for (const incoming of this.journal.pending('commands')) await this.process(incoming)
+      await this.flush()
+      while (await this.advance()) await this.flush()
+      await this.flush()
+      await raft.presence(active() ? 'working' : 'online')
+    } catch (e) {
+      await raft.presence('error').catch(() => {})
+      throw e
+    }
+  }
+  sync() {
+    const next = this.chain.then(() => this.drain())
+    this.chain = next.catch(() => {})
+    return next
+  }
+  async serve(signal: AbortSignal) {
+    await this.sync()
+    for await (const _hint of this.options.raft.wakes(signal)) {
+      if (signal.aborted) break
+      await this.sync()
+    }
+  }
+}
