@@ -1,5 +1,6 @@
-# Racer R1
+# Orcaft · Racer R1.5
 
+常驻服务的启动、身份与并发配置见 [hpv 操作说明](ops/service.md)。R1.5 的 start 会实际收发 Raft 消息，执行器仍为模拟，所有回帖标有 Simulation。
 TypeScript 离线引擎。适用于可信的本机小型 Git 样例。使用真实 Git、SQLite 和本地测试进程。FakeOrca 固定写入内容为 42 的 answer.txt 并返回模拟审核结果。两位模拟作者可以产出同一棵树，各自的测试与审核证据仍独立。所有结果标为模拟，不能用来证明真实模型身份、隔离或代码质量。Raft 入口已接 SDK 接口，默认示例只在内存通信。没有真实 Orca 调用、模型流量、推送或发布动作。
 
 ## 复跑
@@ -7,7 +8,7 @@ TypeScript 离线引擎。适用于可信的本机小型 Git 样例。使用真�
 Linux、Node.js 24.12+ 和 Git。已测 Node 24.22.3。首次安装依赖需要 npm 源或已有缓存，之后测试和示例都在本机完成。收到 bundle 时先在空目录旁执行以下命令。
 
 ```sh
-git clone racer-r1.bundle racer
+git clone racer-r1.5.bundle racer
 cd racer
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
@@ -38,7 +39,7 @@ npm run demo:raft
 
 - 入口只从 inbox.check 的 cursor 模式取命令。游标与原始命令、完整 UUID、会话、发送者和时间在 SQLite 同一事务提交。下一次请求才带已存 since。重启后补处理未完成项，唤醒本身不能触发命令。
 - 发送前持久化受控回复、附件和发送键。丢回执重用同一发送键和已登记附件 ID。上传成功但未保存 ID 时重试可能产生未引用附件。服务端要求补读时保留待发项，不强制绕过。状态按 raft-agent-status.v1 使用 activity 接口发送 online、working、error。
-- src/raft/sdk.ts 提供 SdkRaft({ serverUrl, credential })，使用固定版本的 @botiverse/raft-sdk/agent。状态上报单独走同源 HTTPS。没有默认读取运行环境中的密钥，也没有自动启动真实成员的脚本。真实 SDK 仅通过注入内存 HTTP 响应验证。接入前需在获批环境验证原始 ID 与 personal_mention、游标重投、发送被暂缓后的恢复、频道绑定、撤权和附件权限。SDK 按名字发送，最终检查与服务端写入仍是两次操作，运行期间不要重命名或重用会话名称。
+- src/raft/sdk.ts 提供 SdkRaft({ serverUrl, credential })，使用固定版本的 @botiverse/raft-sdk/agent。状态上报单独走同源 HTTPS。没有默认读取运行环境中的密钥，真实收发仅由显式启动的常驻服务开启。真实 SDK 仅通过注入内存 HTTP 响应验证。接入前需在获批环境验证原始 ID 与 personal_mention、游标重投、发送被暂缓后的恢复、频道绑定、撤权和附件权限。SDK 按名字发送，最终检查与服务端写入仍是两次操作，运行期间不要重命名或重用会话名称。
 
 ## 两写互审
 
@@ -95,7 +96,7 @@ node src/cli/main.ts cancel --state <state-dir> --id <run-id>
 
 R1 从 Git 原始 blob 按字节恢复基线、写手、测试和审核副本，不执行 .gitattributes 声明的换行或过滤转换。每个席位独立保存 refs/racer/<lane>。
 
-R1 只支持本机可信输入，状态目录由控制程序独占。只支持 UTF-8 文件名。普通文件树上限 2000 文件和 16 MiB，拒绝软链、硬链、子模块、嵌套仓库、node_modules 和常见 .env 文件。只读权限和 Node 权限参数不能提供跨用户或网络隔离，也不能识别任意秘密。不要使用生产仓库、真实凭据或不可信配置。示例状态保留在输出目录，复核后可清理。
+R1.5 的执行器只支持本机可信测试仓，状态目录由控制程序独占。只支持 UTF-8 文件名。普通文件树上限 2000 文件和 16 MiB，拒绝软链、硬链、子模块、嵌套仓库、node_modules 和常见 .env 文件。只读权限和 Node 权限参数不能提供跨用户或网络隔离，也不能识别任意秘密。离线复跑不要使用生产仓库、真实凭据或不可信配置。示例状态保留在输出目录，复核后可清理。
 
 测试在 test/ 下。check 覆盖编译拒绝和摘要，snapshot 覆盖六类 Git 变化，replay 覆盖 16 个并发请求和过期租约，structure 覆盖两种完成顺序、双故障、取消、证据错配与模拟消息重投，cli 通过独立进程运行六个命令。
 
