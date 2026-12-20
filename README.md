@@ -1,14 +1,15 @@
-# Orcaft · Racer R1.5
+# Orcaft · Racer R2
 
-常驻服务的启动、身份与并发配置见 [hpv 操作说明](ops/service.md)。R1.5 的 start 会实际收发 Raft 消息，执行器仍为模拟，所有回帖标有 Simulation。
-TypeScript 离线引擎。适用于可信的本机小型 Git 样例。使用真实 Git、SQLite 和本地测试进程。FakeOrca 固定写入内容为 42 的 answer.txt 并返回模拟审核结果。两位模拟作者可以产出同一棵树，各自的测试与审核证据仍独立。所有结果标为模拟，不能用来证明真实模型身份、隔离或代码质量。Raft 入口已接 SDK 接口，默认示例只在内存通信。没有真实 Orca 调用、模型流量、推送或发布动作。
+常驻服务的启动、身份与并发配置见 [hpv 操作说明](ops/service.md)。R2 的真实执行端见 [Orca 席位操作说明](ops/arena.md)。start 会实际收发 Raft 消息，选择 orca 还会调用模型，默认示例仍为模拟。
+
+TypeScript 离线引擎。适用于可信的本机小型 Git 样例。使用真实 Git、SQLite 和本地测试进程。FakeOrca 固定写入内容为 42 的 answer.txt 并返回模拟审核结果。两位模拟作者可以产出同一棵树，各自的测试与审核证据仍独立。所有结果标为模拟，不能用来证明真实模型身份、隔离或代码质量。Raft 入口已接 SDK 接口，默认示例只在内存通信。离线示例没有真实 Orca 调用、模型流量、推送或发布动作。
 
 ## 复跑
 
-Linux、Node.js 24.12+ 和 Git。已测 Node 24.22.3。首次安装依赖需要 npm 源或已有缓存，之后测试和示例都在本机完成。收到 bundle 时先在空目录旁执行以下命令。
+Linux、Node.js 24.12+、Git 和 /usr/bin/python3。已测 Node 24.22.3。首次安装依赖需要 npm 源或已有缓存，之后测试和示例都在本机完成。收到 bundle 时先在空目录旁执行以下命令。
 
 ```sh
-git clone racer-r1.5.bundle racer
+git clone racer-r2.bundle racer
 cd racer
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
@@ -92,7 +93,7 @@ node src/cli/main.ts cancel --state <state-dir> --id <run-id>
 | src/seal、src/verify | 确认停止后重建临时索引，匿名提交仅以冻结基线为父。独立还原补丁并校验树，在不同副本测试和只读审核。导出按同一份补丁和相同树校验 |
 | src/review、src/report | 严格结构化审核与固定模板报告。正文只含运行编号、状态、原因枚举和计数。失败不会丢掉另一条候选记录 |
 
-先落库操作意图，再调用执行器。按租约轮次拒收过期结果。重启后可在步骤边界继续。已发意图缺回执或活跃步骤租约过期均保守记为 unknown，不自动重派。仍有有效租约时 run 可能返回 running，租约到期后再次 run --id 驱动收尾。本地 CLI 没有后台守护进程，真实端的主动对账与停止确认需要后续适配。
+先落库操作意图，再调用执行器。按租约轮次拒收过期结果。重启后可在步骤边界继续。已发意图缺回执或活跃步骤租约过期均保守记为 unknown，不自动重派。仍有有效租约时 run 可能返回 running，租约到期后再次 run --id 驱动收尾。本地 CLI 没有后台守护进程，真实端已支持整席停止确认，断线后的主动对账仍待补充。
 
 R1 从 Git 原始 blob 按字节恢复基线、写手、测试和审核副本，不执行 .gitattributes 声明的换行或过滤转换。每个席位独立保存 refs/racer/<lane>。
 

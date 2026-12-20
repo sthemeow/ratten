@@ -1,0 +1,11 @@
+version: 1
+address: unix:///srv/racer/ipc/arena-a.sock
+reserveMiB: 3072
+extraPerSeatMiB: 1536
+seats:
+  - {name: claude-a, agent: claude}
+  - {name: codex-a, agent: codex}
+# Replace these placeholders with IDs returned by the seat catalogs.
+actors:
+  - {agent: claude, family: claude, model: replace-claude-id, effort: high}
+  - {agent: codex, family: openai, model: replace-codex-id, effort: high}

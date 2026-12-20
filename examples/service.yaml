@@ -5,5 +5,5 @@ identity:
 policyFile: /home/racer/.config/orcaft/arena-a.policy.yaml
 executor:
   mode: simulation
-# Future executor, intentionally refused until R2:
+# Alternate mode after approved arena preflight:
 # executor: {mode: orca, address: "unix:///srv/racer/ipc/arena-a.sock"}

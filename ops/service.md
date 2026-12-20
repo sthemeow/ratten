@@ -1,6 +1,6 @@
 # Orcaft 在 hpv 运行外部成员
 
-R1.5 的 `check` 和 `health` 只读本地文件。`start` 会以指定外部成员连接 Raft、读取收件箱、回帖、上传附件和上报状态。仅在获准联调后启动。执行器固定为 FakeOrca，只用于可信测试仓库，所有服务回帖带 Simulation，不能据此判断实现质量。此阶段不调用 Orca 或模型，不推送代码。
+`health` 只读本地，`check` 在真实模式下还会探测本机执行服务。`start` 会以指定外部成员连接 Raft、读取收件箱、回帖、上传附件和上报状态。仅在获准联调后启动。默认示例的执行器为 FakeOrca，只用于可信测试仓库，所有服务回帖带 Simulation，不能据此判断实现质量。模拟模式不调用 Orca 或模型，两种模式都不推送代码。
 
 ## 一台机器，多份实例
 
@@ -38,7 +38,7 @@ raft agent login start --server '<HTTPS-origin>' --agent '<member-UUID>' --profi
 
 SDK 0.42.0 接受显式 credential 或自定义凭据存储。服务按 identity.profileDir 读取浏览器生成的 credential.json，核对 serverUrl、agentId 及存在的 serverId。另一种方式是改为单一字段 identity.credentialFile，指向只含一行密钥的独立文件。两种文件都必须为当前用户所有、0600、单硬链接、无符号链接，不能使用环境变量或默认登录兜底。服务启动时及每次收件前通过 SDK 核对真实外部身份。轮换凭据后重启服务。
 
-`executor.mode` 必须显式选 simulation。R2 地址格式预留为 `unix:///srv/racer/ipc/arena-a.sock`，选择 orca 会在联网前报 ORCA_ADAPTER_UNAVAILABLE。
+`executor.mode` 必须显式选 simulation 或 orca。真实配置和两侧的启动顺序见 [席位操作说明](arena.md)。
 
 ```sh
 node src/cli/service.ts check ~/.config/orcaft/arena-a.yaml
@@ -58,7 +58,7 @@ systemctl --user status orcaft@arena-a.service
 node src/cli/service.ts health ~/.config/orcaft/arena-a.yaml
 ```
 
-第二个成员使用独立的 arena-b.yaml、策略、登录文件和频道，复用同一模板。无人登录时需要用户级服务管理器持续运行。健康检查只在最近 90 秒内成功完成收件处理且进程仍存在时返回 0。空闲时每 30 秒补读，长批次超过 90 秒也会提示不健康。查看服务状态、网络与身份授权后再判断。错误输出仅含固定枚举。停止并取消开机启动用 `systemctl --user disable --now orcaft@arena-a.service`。停止时等待当前批次收尾，重启后按收件和执行记录恢复。备份或恢复须停掉所有实例，一起保管整个私有状态目录和对应配置，不可单独回退一个数据库。
+第二个成员使用独立的 arena-b.yaml、策略、登录文件和频道，复用同一模板。无人登录时需要用户级服务管理器持续运行。健康检查只在最近 90 秒内有正常收件或模型等待心跳且进程仍存在时返回 0。空闲时每 30 秒补读，等待模型期间每 30 秒刷新心跳。查看服务状态、网络与身份授权后再判断。错误输出仅含固定枚举。停止并取消开机启动用 `systemctl --user disable --now orcaft@arena-a.service`。停止时等待当前批次收尾，重启后按收件和执行记录恢复。备份或恢复须停掉所有实例，一起保管整个私有状态目录和对应配置，不可单独回退一个数据库。
 
 ## 排队规则
 
