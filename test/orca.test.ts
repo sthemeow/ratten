@@ -215,6 +215,7 @@ async function pair(t: TestContext) {
       const { cli } = transcript(slot.agent)
       return {
         cli,
+        port: () => 12345,
         memory: () => 250,
         close: async (collect) =>
           collect && write
@@ -320,6 +321,7 @@ test('measured peak reserves headroom and pending launch waits for both seat rel
     () => {},
     (slot) => ({
       cli: transcript(slot.agent).cli,
+      port: () => 12345,
       memory: () => (slot.agent === 'codex' ? 390 : 200),
       close: async () => [],
     }),

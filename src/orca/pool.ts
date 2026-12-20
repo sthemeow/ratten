@@ -58,7 +58,12 @@ export async function prepare(
     const seat = factory(slot, false, [])
     try {
       const usage = await seat.cli.check(slot.agent, models(slot))
-      report.push({ seat: slot.name, usage: usage ?? 'unknown', peakMiB: seat.memory() })
+      report.push({
+        seat: slot.name,
+        usage: usage ?? 'unknown',
+        peakMiB: seat.memory(),
+        port: seat.port(),
+      })
     } finally {
       await seat.close(false)
     }

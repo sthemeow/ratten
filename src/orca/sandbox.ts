@@ -121,6 +121,7 @@ export function args(slot: Slot, login: string, work: string, write: boolean) {
 }
 export interface Sandbox extends Seat {
   memory: () => number
+  port: () => number
 }
 export function createSeat(slot: Slot, write: boolean, files: unknown): Sandbox {
   const dir = home(),
@@ -154,7 +155,8 @@ export function createSeat(slot: Slot, write: boolean, files: unknown): Sandbox 
     worker.once('close', (code, signal) => resolve(code === 0 && !signal))
   })
   const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]()
-  let peak = 0
+  let peak = 0,
+    port = 0
   const cli = new Orca(async (cmd) => {
     const timeout = setTimeout(() => worker.kill('SIGKILL'), 65000)
     try {
@@ -162,8 +164,15 @@ export function createSeat(slot: Slot, write: boolean, files: unknown): Sandbox 
       const line = await lines.next()
       if (line.done) throw Error('SEAT_UNAVAILABLE')
       const r = z
-        .object({ code: z.int(), stdout: z.string().max(8000000), memory: z.int().positive() })
+        .object({
+          code: z.int(),
+          stdout: z.string().max(8000000),
+          memory: z.int().positive(),
+          port: z.int().min(1).max(65535),
+        })
         .parse(JSON.parse(line.value))
+      if (port && r.port !== port) throw Error('PORT_CHANGED')
+      port = r.port
       peak = Math.max(peak, r.memory)
       return r
     } finally {
@@ -173,6 +182,7 @@ export function createSeat(slot: Slot, write: boolean, files: unknown): Sandbox 
   return {
     cli,
     memory: () => peak,
+    port: () => port,
     close: async (collect) => {
       // Only a normal exit of the PID namespace supervisor confirms a stop.
       worker.stdin.end()
