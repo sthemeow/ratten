@@ -1,6 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto'
 import { z } from 'zod'
-import type { Actor } from './jobs.ts'
+import type { Actor, Jobs } from './jobs.ts'
 import type { Config } from '../service/config.ts'
 const random = () => randomBytes(32).toString('base64url')
 const browser = '__Host-racer',
@@ -22,6 +22,7 @@ function get(cookies: string, name: string) {
   return found.length === 1 ? found[0].slice(name.length + 1) : ''
 }
 const proof = z.strictObject({ code: z.uuid(), verifier: z.string().regex(/^[A-Za-z0-9_-]{43}$/) })
+type Access = Pick<Jobs, 'permitted'>
 type Session = { actor: Actor; token: string; expires: number }
 export class Auth {
   private cfg: Config
@@ -97,27 +98,32 @@ export class Auth {
     }).toString()
     return { location: url.href, cookie: cookie(stateCookie, nonce, 300) }
   }
-  async callback(query: URLSearchParams, cookies: string) {
+  async callback(query: URLSearchParams, cookies: string, access: Access) {
     this.purge()
     const code = query.get('code')
     if (!code || query.getAll('code').length !== 1) throw Error('LOGIN_REQUIRED')
     if (!query.has('state')) {
       if (this.cfg.agentHandoff !== 'legacy') throw Error('LOGIN_REQUIRED')
-      return this.login('agent', z.uuid().parse(code), {})
+      return this.login(access, 'agent', z.uuid().parse(code), {})
     }
     const nonce = get(cookies, stateCookie),
       c = this.challenges.get(nonce)
     if (!c || c.state !== query.get('state') || query.getAll('state').length !== 1)
       throw Error('LOGIN_REQUIRED')
     this.challenges.delete(nonce)
-    return this.login('human', code, { code_verifier: c.verifier })
+    return this.login(access, 'human', code, { code_verifier: c.verifier })
   }
-  complete(body: unknown) {
+  complete(body: unknown, access: Access) {
     if (this.cfg.agentHandoff !== 'v1') throw Error('LOGIN_REQUIRED')
     const { code, verifier } = proof.parse(body)
-    return this.login('agent', code, { agent_handoff_verifier: verifier })
+    return this.login(access, 'agent', code, { agent_handoff_verifier: verifier })
   }
-  private async login(type: Actor['type'], code: string, extras: Record<string, string>) {
+  private async login(
+    access: Access,
+    type: Actor['type'],
+    code: string,
+    extras: Record<string, string>,
+  ) {
     this.purge()
     const r = await this.exchange({
       grant_type: 'authorization_code',
@@ -126,6 +132,7 @@ export class Auth {
       ...extras,
     })
     const actor = await this.identity(r.access_token, type)
+    if (!access.permitted(actor).length) throw Error('FORBIDDEN')
     if (this.sessions.size >= 4096) throw Error('BUSY')
     const ttl = Math.min(3600, r.expires_in),
       sid = random()

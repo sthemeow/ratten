@@ -220,8 +220,11 @@ test('private client secret must remain 0600; server-local Agent handoff has no 
       server_id: x.cfg.server,
     })
   })
-  await assert.rejects(auth.callback(new URLSearchParams({ code: randomUUID() }), ''), /LOGIN_REQUIRED/)
-  const r = await auth.complete({ code: randomUUID(), verifier: 'v'.repeat(43) })
+  await assert.rejects(
+    auth.callback(new URLSearchParams({ code: randomUUID() }), '', x.app.jobs),
+    /LOGIN_REQUIRED/,
+  )
+  const r = await auth.complete({ code: randomUUID(), verifier: 'v'.repeat(43) }, x.app.jobs)
   assert.match(r.cookie, /^__Host-raft_app_admin_agent_session=.*SameSite=Strict/)
   await assert.rejects(auth.actor(r.cookie, 'human'))
   assert.deepEqual(await auth.actor(r.cookie, 'agent'), agent)
@@ -393,4 +396,38 @@ test('loopback service inspects the configured workflows, starts, answers health
     await serving
   }
   assert.ok(!healthy(s))
+})
+test('denied browser, legacy and v1 identities allocate no session and leave an authorized session intact', async (t) => {
+  const x = setup(t),
+    { cfg } = x
+  let actor = agent
+  const auth = new Auth(cfg, 'test', async (url) =>
+    Response.json(
+      String(url).endsWith('/token')
+        ? { access_token: 'fake', scope: 'identity openid', expires_in: 300 }
+        : { ...actor, scope: 'identity openid', client_id: cfg.clientId, server_id: cfg.server },
+    ),
+  )
+  const j = x.app.jobs
+  const legacy = () => auth.callback(new URLSearchParams({ code: randomUUID() }), '', j)
+  const prior = await legacy()
+  const sessions = auth['sessions']
+  assert.equal(sessions.size, 1)
+  actor = { type: 'agent', sub: randomUUID() }
+  await assert.rejects(legacy(), /FORBIDDEN/)
+  cfg.agentHandoff = 'v1'
+  await assert.rejects(auth.complete({ code: randomUUID(), verifier: 'v'.repeat(43) }, j), /FORBIDDEN/)
+  actor = { type: 'human', sub: randomUUID() }
+  const start = auth.begin()
+  await assert.rejects(
+    auth.callback(
+      new URLSearchParams({ code: 'human', state: new URL(start.location).searchParams.get('state')! }),
+      start.cookie,
+      j,
+    ),
+    /FORBIDDEN/,
+  )
+  assert.equal(sessions.size, 1)
+  actor = agent
+  assert.deepEqual(await auth.actor(prior.cookie, 'agent'), agent)
 })

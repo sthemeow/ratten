@@ -78,8 +78,7 @@ export function http(cfg: Config, auth: Auth, jobs: Jobs) {
           return
         }
         if (path === '/callback') {
-          const session = await auth.callback(url.searchParams, cookies)
-          if (!jobs.permitted(session.actor).length) throw Error('FORBIDDEN')
+          const session = await auth.callback(url.searchParams, cookies, jobs)
           res.setHeader('Set-Cookie', session.cookie)
           if (session.actor.type === 'agent') return send({ ok: true })
           res.writeHead(303, { Location: '/' })
@@ -91,8 +90,7 @@ export function http(cfg: Config, auth: Auth, jobs: Jobs) {
       }
       if (req.method !== 'POST') return send({ error: 'NOT_FOUND' }, 404)
       if (path === '/auth/agent/complete' && req.headers['x-raft-agent-handoff'] === 'v1') {
-        const session = await auth.complete(await json(req))
-        if (!jobs.permitted(session.actor).length) throw Error('FORBIDDEN')
+        const session = await auth.complete(await json(req), jobs)
         res.setHeader('Set-Cookie', session.cookie)
         return send({ ok: true })
       }
