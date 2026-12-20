@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { parseArgs } from 'node:util'
 import { yaml } from '../config/index.ts'
 import { Engine, preview } from '../engine/index.ts'
+import { Failure } from '../executor/index.ts'
 import { FakeOrca } from '../executor/fake.ts'
 
 function required(value: string | undefined) {
@@ -64,7 +65,11 @@ try {
   console.log(typeof result === 'string' ? result : JSON.stringify(result, null, 2))
 } catch (e) {
   console.error(
-    e instanceof Error && /^[A-Z_]+$/.test(e.message) ? e.message : 'INVALID_INPUT_OR_OPERATION',
+    e instanceof Failure && ['mismatch', 'snapshot_invalid'].includes(e.message)
+      ? e.message
+      : e instanceof Error && /^[A-Z_]+$/.test(e.message)
+        ? e.message
+        : 'INVALID_INPUT_OR_OPERATION',
   )
   process.exitCode = 1
 }

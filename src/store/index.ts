@@ -31,6 +31,7 @@ export class Store {
     this.clock = clock
     this.db = new DatabaseSync(file)
     this.db.exec(`
+    PRAGMA foreign_keys=ON;
     PRAGMA busy_timeout=5000;
     PRAGMA journal_mode=WAL;
     PRAGMA synchronous=FULL;

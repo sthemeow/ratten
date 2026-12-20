@@ -163,6 +163,7 @@ test('late stop may resolve a cancellation but never make a candidate eligible',
   await engine.tick(id)
   const running = engine.tick(id)
   assert.equal(engine.cancel(id).status, 'stop_pending')
+  assert.equal(engine.status(id).outcome, 'cancelled')
   await running
   assert.equal(engine.status(id).status, 'cancelled')
   assert.equal(engine.status(id).unconfirmed_stops, 0)
@@ -275,5 +276,26 @@ test('one shared baseline control prevents dispatch when the requested fix alrea
     ['baseline_failed', 'baseline_failed'],
   )
   assert.equal(fake.calls.length, 0)
+  engine.close()
+})
+
+test('completed race keeps the other candidate eligible while one stop is unconfirmed', async (t) => {
+  const { engine, id, fake, root } = setup(t)
+  const stop = fake.stop.bind(fake)
+  fake.stop = async (handle) => {
+    if (
+      handle.model === 'alpha-1' &&
+      !engine.store.get(id).rows.some((r) => r.id === 'X.write' && r.status === 'unknown')
+    )
+      throw Error('missing stop')
+    return stop(handle)
+  }
+  const pending = await engine.run(id)
+  assert.equal(pending.status, 'stop_pending')
+  assert.equal(pending.outcome, 'complete')
+  assert.equal(pending.eligible, 1)
+  assert.equal(pending.candidates[1].status, 'eligible')
+  assert.match(engine.report(id), /stop_pending outcome=complete/)
+  engine.export(id, 2, join(root, 'winner.patch'))
   engine.close()
 })

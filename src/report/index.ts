@@ -52,7 +52,8 @@ export function summary(run: Run) {
   })
   return {
     run_id: run.id,
-    status: run.status === 'cancelled' && run.stopPending ? 'stop_pending' : run.status,
+    status: run.status !== 'running' && run.stopPending > 0 ? 'stop_pending' : run.status,
+    outcome: run.status === 'running' ? null : run.status,
     unconfirmed_stops: run.stopPending,
     mode: 'offline_simulation',
     eligible: candidates.filter((c) => c.status === 'eligible').length,
@@ -68,6 +69,8 @@ export function render(run: Run) {
       r.run_id +
       ' ' +
       r.status +
+      ' outcome=' +
+      (r.outcome ?? 'pending') +
       ' unconfirmed_stops=' +
       r.unconfirmed_stops +
       ' eligible=' +

@@ -84,3 +84,35 @@ test('16 concurrent deliveries and lease requests', async (t) => {
   assert.equal(new Set(results.map((r) => r.id)).size, 1)
   assert.equal(results.filter((r) => r.leased).length, 1)
 })
+
+import { summary } from '../src/report/index.ts'
+test('expiry with a live dispatch stays stop_pending until confirmed', (t) => {
+  let now = 0
+  const db = new Store(':memory:', () => now)
+  t.after(() => db.close())
+  const id = db.start('user', 'deadline', input, make)
+  db.finish(db.claim(id)!.lease, 'ok', { code: 'ok' })
+  const { lease, run } = db.claim(id)!
+  db.record(lease, 'launch.intent', { role: 'write' })
+  const current = () => summary(db.get(id))
+  assert.equal(current().status, 'running')
+  assert.equal(current().outcome, null)
+  now = run.deadline
+  assert.equal(db.claim(id), null)
+  assert.equal(current().status, 'stop_pending')
+  assert.equal(current().outcome, 'expired')
+  assert.equal(current().unconfirmed_stops, 1)
+  db.confirmStop(lease, 'session')
+  assert.equal(current().status, 'expired')
+  assert.equal(current().outcome, 'expired')
+  assert.equal(current().unconfirmed_stops, 0)
+})
+test('store connection rejects orphaned receipts', (t) => {
+  const store = new Store(':memory:')
+  t.after(() => store.close())
+  assert.throws(
+    () =>
+      store['db'].prepare("INSERT INTO receipt(epoch,operation,payload) VALUES(99,'launch','{}')").run(),
+    /FOREIGN KEY/,
+  )
+})

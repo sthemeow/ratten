@@ -2,7 +2,8 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { join } from 'node:path'
-import { readFileSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync, writeFileSync } from 'node:fs'
 import { fixture } from './fixture.ts'
 import { Engine } from '../src/engine/index.ts'
 import { FakeOrca } from '../src/executor/fake.ts'
@@ -30,6 +31,19 @@ test('CLI preview, pin, run, resume, status, report, export and cancel across pr
   cli(...args)
   assert.match(readFileSync(out, 'utf8'), /answer.txt/)
   assert.throws(() => cli(...args))
+  const db = new DatabaseSync(join(state, 'racer.db'))
+  const row = db.prepare("SELECT result FROM step WHERE run=? AND id='Y.test'").get(first.run_id)!
+  const proof = JSON.parse(String(row.result))
+  const mutate = db.prepare("UPDATE step SET result=? WHERE run=? AND id='Y.test'")
+  mutate.run(JSON.stringify({ ...proof, tree: 'other' }), first.run_id)
+  const rejected = ['export', ...id, '--candidate', '2', '--out', out + '.rejected']
+  assert.match(cli('report', ...id), /Candidate 2 failed mismatch/)
+  assert.throws(() => cli(...rejected), /\bmismatch\b/)
+  mutate.run(row.result, first.run_id)
+  db.close()
+  writeFileSync(join(state, first.run_id, proof.patch + '.patch'), 'broken')
+  assert.match(cli('report', ...id), /Candidate 2 failed snapshot_invalid/)
+  assert.throws(() => cli(...rejected), /\bsnapshot_invalid\b/)
   const engine = new Engine(state, new FakeOrca())
   const pending = engine.start({
     principal: 'local',

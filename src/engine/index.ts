@@ -103,9 +103,9 @@ export class Engine {
       if (report.status !== 'ok') continue
       try {
         eligible(run, lane, this.vault(run))
-      } catch {
+      } catch (error) {
         report.status = 'failed'
-        report.result = { code: 'snapshot_invalid' }
+        report.result = { code: error instanceof Failure ? error.message : 'snapshot_invalid' }
       }
     }
     return run
