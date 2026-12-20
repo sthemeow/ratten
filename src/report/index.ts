@@ -22,6 +22,17 @@ const safe = new Set([
   'prerequisite',
   'executor_error',
   'stop_unknown',
+  'bad_file',
+  'bad_path',
+  'size',
+  'delivery_invalid',
+  'worker_failed',
+  'no_quota',
+  'login_required',
+  'version_mismatch',
+  'preflight_failed',
+  'launch_failed',
+  'final_missing',
   'not_structured',
   'model_mismatch',
   'working',
@@ -72,6 +83,7 @@ export function render(run: Run) {
   const r = summary(run)
   if (!/^[0-9a-f-]{36}$/.test(r.run_id)) throw Error('INVALID_ID')
   return [
+    ...(run.truncated ? ['Transcript truncated (对话记录已截断).'] : []),
     ...(r.mode === 'orca'
       ? [
           'Cross-model requested, unverified. No live GUI. No automatic selection.',

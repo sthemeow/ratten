@@ -131,7 +131,10 @@ test('Orca rejects version drift, terminal, fork, cancelled/shared done, stale a
     ['agent wait', { turn: 'shared' }],
     ['agent wait', { outcome: 'cancellation' }],
     ['agent wait', { requestId: randomUUID() }],
-    ['agent read', { limited: true }],
+    [
+      'agent read',
+      { limited: true, entries: [{ kind: 'message', role: 'assistant', text: 'cut', shortened: true }] },
+    ],
     ['agent read', { entries: [] }],
     ['agent read', { state: 'working' }],
   ] as const) {
@@ -197,7 +200,10 @@ test('seat may not inherit auth or host filesystem and file transfer refuses esc
   symlinkSync(file, join(dir, 'x'))
   assert.throws(() => pack(dir))
 })
-async function pair(t: TestContext) {
+async function pair(
+  t: TestContext,
+  customize?: (seat: import('../src/orca/sandbox.ts').Sandbox, write: boolean, agent: string) => void,
+) {
   const { root, source } = fixture(t),
     path = join(root, 'ipc'),
     config = join(root, 'config')
@@ -213,15 +219,19 @@ async function pair(t: TestContext) {
     reserve,
     (slot, write, files) => {
       const { cli } = transcript(slot.agent)
-      return {
+      const seat: import('../src/orca/sandbox.ts').Sandbox = {
         cli,
         port: () => 12345,
         memory: () => 250,
-        close: async (collect) =>
-          collect && write
-            ? [...(files as []), { path: 'answer.txt', data: 'NDIK', executable: false }]
-            : [],
+        close: async (collect) => ({
+          files:
+            collect && write
+              ? [...(files as []), { path: 'answer.txt', data: 'NDIK', executable: false }]
+              : [],
+        }),
       }
+      customize?.(seat, write, slot.agent)
+      return seat
     },
     () => 4096,
   )
@@ -323,7 +333,7 @@ test('measured peak reserves headroom and pending launch waits for both seat rel
       cli: transcript(slot.agent).cli,
       port: () => 12345,
       memory: () => (slot.agent === 'codex' ? 390 : 200),
-      close: async () => [],
+      close: async () => ({ files: [] }),
     }),
     () => mem,
   )
@@ -364,4 +374,87 @@ test('same-role changes to the frozen grant and duplicate dispatches are refused
   await call(grant)
   await assert.rejects(call({ ...grant, epoch: 2 }))
   assert.equal(ops.size, 1)
+})
+
+test('confirmed rejection releases both queue and seat, keeps diagnostics and permits the next run', async (t) => {
+  let fault = ''
+  const { engine, source, config, errors } = await pair(t, (seat, write, agent) => {
+    if (!write) return
+    const mode = fault
+    if (mode === 'NO_QUOTA' || mode === 'LOGIN_REQUIRED') {
+      seat.cli.check = async () => {
+        if (mode === 'LOGIN_REQUIRED') throw Error('LOGIN_REQUIRED')
+        return { session: 100, week: null }
+      }
+      seat.close = async () => ({ error: 'WORKER_FAILED' })
+    }
+    if (mode === 'BAD_FILE' || mode === 'BAD_PATH') seat.close = async () => ({ error: mode })
+    if (mode === 'LAUNCH_FAILED')
+      seat.cli.launch = async () => {
+        throw Error('ignored')
+      }
+    if (mode === 'FINAL_MISSING' || mode === 'truncated') {
+      seat.cli = transcript(agent, (key, r) => {
+        if (key !== 'agent read') return
+        r.limited = true
+        r.entries = [
+          ...Array(99).fill({ kind: 'tool', name: 'example', shortened: true }),
+          { kind: 'message', role: 'assistant', text: 'done', shortened: mode === 'FINAL_MISSING' },
+        ]
+      }).cli
+    }
+  })
+  const request = {
+    ...(yaml(readFileSync('examples/request.yaml', 'utf8')) as object),
+    workflow: 'solo',
+  }
+  for (const mode of [
+    'BAD_FILE',
+    'BAD_PATH',
+    'NO_QUOTA',
+    'LOGIN_REQUIRED',
+    'LAUNCH_FAILED',
+    'FINAL_MISSING',
+    'truncated',
+  ]) {
+    fault = mode
+    const id = engine.start({ key: mode, principal: 'pilot', repo: source, config, request })
+    const result = await engine.run(id)
+    assert.equal(result.status, 'complete', mode)
+    assert.equal(result.unconfirmed_stops, 0, mode)
+    const candidate = result.candidates[0]
+    if (mode === 'truncated') {
+      assert.equal(candidate.status, 'model_unverified')
+      assert.match(engine.report(id), /对话记录已截断/)
+      assert.equal(candidate.tests, 1)
+      assert.equal(candidate.reviews, 1)
+    } else {
+      assert.equal(candidate.status, 'failed')
+      if (mode === 'FINAL_MISSING') assert.match(engine.report(id), /对话记录已截断/)
+      assert.equal(candidate.reason, mode.toLowerCase())
+      assert.throws(() => engine.patch(id, 1, true), /NOT_ELIGIBLE/)
+    }
+  }
+  assert.deepEqual(errors, [])
+})
+
+test('unconfirmed stop never frees capacity on the arena or the controller', async (t) => {
+  const { engine, source, config, pool } = await pair(t, (seat, write) => {
+    if (write)
+      seat.close = async () => {
+        throw Error('STOP_UNKNOWN')
+      }
+  })
+  const request = {
+    ...(yaml(readFileSync('examples/request.yaml', 'utf8')) as object),
+    workflow: 'solo',
+  }
+  const id = engine.start({ key: 'timeout', principal: 'pilot', repo: source, config, request })
+  const result = await engine.run(id)
+  assert.equal(result.status, 'stop_pending')
+  assert.equal(result.unconfirmed_stops, 1)
+  const ac = new AbortController()
+  const other = pool.open(alpha, true, [], ac.signal)
+  setTimeout(() => ac.abort(), 50)
+  await assert.rejects(other, /abort/i)
 })

@@ -1,5 +1,7 @@
 import { z } from 'zod'
 import { connect, type Channel } from './ipc.ts'
+import { ConfirmedFailure } from '../executor/index.ts'
+import { closeCode, diagnostic } from './closed.ts'
 import { pack, restore } from './files.ts'
 import { receipt, wait } from './cli.ts'
 import { accepts, hello, type Hello } from './protocol.ts'
@@ -44,11 +46,26 @@ export class Remote implements Executor {
   async launch(job: Job): Promise<Launch> {
     const { actor, grant } = job
     if (!grant || !this.accepts(actor) || grant.plan.execution !== this.profile) throw Error('NO_GRANT')
-    const wire = await connect(this.path, this.peer)
+    let files, wire
     try {
-      const { session } = z
-        .strictObject({ session: z.uuid() })
-        .parse(await wire.rpc({ op: 'launch', grant, files: pack(job.cwd, true) }, job.signal))
+      files = pack(job.cwd, true)
+      wire = await connect(this.path, this.peer)
+    } catch (e) {
+      throw new ConfirmedFailure(diagnostic(e, 'PREFLIGHT_FAILED').toLowerCase())
+    }
+    try {
+      const response = await wire.rpc({ op: 'launch', grant, files }, job.signal)
+      const refused = z
+        .strictObject({
+          stopped: z.literal(true),
+          epoch: z.literal(grant.epoch),
+          run: z.literal(grant.run),
+          step: z.literal(grant.step),
+          error: closeCode,
+        })
+        .safeParse(response)
+      if (refused.success) throw new ConfirmedFailure(refused.data.error.toLowerCase())
+      const { session } = z.strictObject({ session: z.uuid() }).parse(response)
       if (this.live.has(session)) throw Error('DUPLICATE_SESSION')
       this.live.set(session, { wire, job, read: false })
       return { session, kind: 'structured', model: actor.model, family: actor.family }
@@ -68,10 +85,19 @@ export class Remote implements Executor {
   async read(r: Receipt, signal: AbortSignal) {
     signal.throwIfAborted()
     const state = this.active(r)
-    const answer = receipt
-      .extend({ complete: z.literal(true), text: z.string().min(1) })
-      .parse(await state.wire.rpc({ op: 'read', ...r }))
-    state.read = true
+    const value = await state.wire.rpc({ op: 'read', ...r })
+    const window = receipt.extend({ truncated: z.boolean(), entries: z.int().min(0).max(100) })
+    const answer = z
+      .discriminatedUnion('complete', [
+        window.extend({
+          complete: z.literal(true),
+          text: z.string().min(1),
+          entries: z.int().min(1).max(100),
+        }),
+        window.extend({ complete: z.literal(false), text: z.literal('') }),
+      ])
+      .parse(value)
+    state.read = answer.complete
     return answer
   }
   async stop(h: Launch) {
@@ -81,10 +107,21 @@ export class Remote implements Executor {
         { op: 'stop', session: h.session },
         AbortSignal.timeout(this.stopMs - 500),
       )
+      const ack = { session: z.literal(h.session), stopped: z.literal(true) }
       const result = z
-        .strictObject({ session: z.literal(h.session), files: z.array(z.unknown()) })
+        .union([
+          z.strictObject({ ...ack, error: closeCode }),
+          z.strictObject({ ...ack, files: z.array(z.unknown()) }),
+        ])
         .parse(value)
-      if (job.role === 'write' && read && !job.signal.aborted) restore(job.cwd, result.files)
+      if ('error' in result) throw new ConfirmedFailure(result.error.toLowerCase())
+      if (job.role === 'write' && read && !job.signal.aborted) {
+        try {
+          restore(job.cwd, result.files)
+        } catch (e) {
+          throw new ConfirmedFailure(diagnostic(e, 'DELIVERY_INVALID').toLowerCase())
+        }
+      }
     } finally {
       wire.close()
       this.live.delete(h.session)

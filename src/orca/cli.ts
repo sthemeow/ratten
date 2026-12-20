@@ -17,6 +17,15 @@ export const wait = z.strictObject({
 })
 const window = z.object({ usedPercent: z.number().min(0).max(100) }).nullish()
 const usage = z.object({ status: z.literal('ok'), session: window, weekly: window })
+export class MissingFinal extends Error {
+  entries: number
+  truncated: boolean
+  constructor(entries: number, truncated: boolean) {
+    super('FINAL_MISSING')
+    this.entries = entries
+    this.truncated = truncated
+  }
+}
 export class Orca {
   private invoke: Invoke
   private runtime = ''
@@ -146,8 +155,7 @@ export class Orca {
       a.agent !== this.agent ||
       a.kind !== 'chat' ||
       a.source !== 'chat' ||
-      a.state !== 'done' ||
-      a.limited !== false
+      typeof a.limited !== 'boolean'
     )
       throw Error('INCOMPLETE')
     const entries = z
@@ -156,22 +164,33 @@ export class Orca {
           kind: text,
           role: text.optional(),
           text: z.string().optional(),
-          shortened: z.literal(false).optional(),
+          shortened: z.boolean().optional(),
           pending: z.boolean().optional(),
         }),
       )
+      .max(100)
       .parse(a.entries)
     const users = entries.filter((e) => e.kind === 'message' && e.role === 'user')
     const last = entries.at(-1)
+    const truncated = a.limited || entries.some((e) => e.shortened)
+    // v1.4.316 journalTurnState only emits done for the latest successful
+    // turn's own final assistant reply. Older entries may have left this window.
     if (
-      entries.some((e) => e.kind === 'error' || e.pending) ||
-      users.length !== this.users ||
-      users.at(-1)?.text !== this.prompt ||
+      a.state !== 'done' ||
       last?.kind !== 'message' ||
       last.role !== 'assistant' ||
-      !last.text
+      !last.text?.trim() ||
+      last.shortened ||
+      last.pending
+    )
+      throw new MissingFinal(entries.length, truncated)
+    const visible = users.at(-1)
+    if (
+      (!truncated && users.length !== this.users) ||
+      users.length > this.users ||
+      (visible && !visible.shortened && visible.text !== this.prompt)
     )
       throw Error('STALE_TRANSCRIPT')
-    return { ...r, text: last.text, complete: true }
+    return { ...r, text: last.text, complete: true, truncated, entries: entries.length }
   }
 }

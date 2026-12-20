@@ -1,4 +1,14 @@
-import { lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { git } from '../seal/index.ts'
+import {
+  mkdtempSync,
+  lstatSync,
+  mkdirSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
 import { join, dirname } from 'node:path'
 import { z } from 'zod'
 
@@ -32,18 +42,58 @@ function check(raw: unknown) {
   }
   return files
 }
-export function pack(root: string, local = false) {
+// The input manifest came from the frozen tree. Never use a writer's index,
+// repository configuration or hooks to decide which tracked files survive.
+export function collectFiles(root: string, tracked: readonly string[]) {
+  const meta = mkdtempSync(join(tmpdir(), 'orcaft-index-'))
+  try {
+    git(meta, ['init', '--bare', '--quiet', '--template='])
+    const raw = git(root, [
+      '--git-dir=' + meta,
+      '--work-tree=' + root,
+      'ls-files',
+      '--others',
+      '--exclude-standard',
+      '--exclude=node_modules/',
+      '-z',
+    ])
+    const included = new Set(tracked)
+    for (const name of new TextDecoder('utf8', { fatal: true, ignoreBOM: true })
+      .decode(raw)
+      .split('\0')) {
+      if (!name) continue
+      if (name.endsWith('/')) throw Error('BAD_PATH')
+      included.add(name)
+      if (included.size > 4000) throw Error('SIZE')
+    }
+    return pack(root, false, included)
+  } finally {
+    rmSync(meta, { recursive: true, force: true })
+  }
+}
+
+export function pack(root: string, local = false, included?: Set<string>) {
+  const dirs = new Set<string>()
+  for (const name of included ?? []) {
+    for (let i = name.indexOf('/'); i >= 0; i = name.indexOf('/', i + 1)) dirs.add(name.slice(0, i))
+  }
   const files: Files = []
   let size = 0,
     entries = 0
   function walk(dir: string, prefix: string) {
     for (const name of readdirSync(dir)) {
       if (local && !prefix && name === '.git') continue
+      const rel = prefix + name
+      if (included && !included.has(rel) && !dirs.has(rel)) continue
       if (++entries > 5000 || prefix.length > 2048) throw Error('SIZE')
       const path = join(dir, name),
         st = lstatSync(path)
       if (st.isDirectory()) walk(path, prefix + name + '/')
       else {
+        if (included && !included.has(rel)) {
+          if (st.isSymbolicLink()) throw Error('BAD_FILE')
+          continue
+        }
         size += st.size
         if (!st.isFile() || st.nlink !== 1 || size > 16 * 1024 * 1024) throw Error('BAD_FILE')
         files.push({
@@ -73,4 +123,5 @@ export function restore(root: string, raw: unknown) {
       flag: 'wx',
     })
   }
+  return files.map((f) => f.path)
 }

@@ -3,6 +3,7 @@ import { readFileSync } from 'node:fs'
 import { setTimeout as pause } from 'node:timers/promises'
 import { model, type Model } from '../config/index.ts'
 import { canonical, sha } from '../plan/index.ts'
+import { IdleFailure } from './closed.ts'
 import { versions } from './cli.ts'
 import { createSeat, type Slot } from './sandbox.ts'
 import { accepts, type Pool } from './protocol.ts'
@@ -56,8 +57,10 @@ export async function prepare(
   // seat. A CLI --version probe on its own cannot satisfy this preflight.
   for (const slot of config.seats) {
     const seat = factory(slot, false, [])
+    let checked = false
     try {
       const usage = await seat.cli.check(slot.agent, models(slot))
+      checked = true
       report.push({
         seat: slot.name,
         usage: usage ?? 'unknown',
@@ -65,7 +68,8 @@ export async function prepare(
         port: seat.port(),
       })
     } finally {
-      await seat.close(false)
+      const result = await seat.close(false)
+      if (checked && result.error) throw Error(result.error)
     }
   }
   const peak = Math.max(...report.map((r) => r.peakMiB))
@@ -74,7 +78,7 @@ export async function prepare(
   const capacity = Math.min(config.seats.length, Math.floor((available() - config.reserveMiB) / per))
   if (capacity < 1) throw Error('MEMORY_LOW')
   const info = {
-    profile: 'orca-' + versions.orca + '-' + sha(canonical({ config, versions })),
+    profile: 'orca-' + versions.orca + '-' + sha(canonical({ config, versions, protocol: 2 })),
     actors: config.actors,
     capacity,
   }
@@ -91,12 +95,17 @@ export async function prepare(
           seat = factory(slot, write, files)
         } catch (e) {
           busy.delete(slot)
-          throw e
+          throw new IdleFailure(e, 'PREFLIGHT_FAILED')
         }
         const close = async (collect: boolean) => {
-          const result = await seat.close(collect)
-          busy.delete(slot)
-          return result
+          let confirmed = false
+          try {
+            const result = await seat.close(collect)
+            confirmed = true
+            return result
+          } finally {
+            if (confirmed) busy.delete(slot)
+          }
         }
         try {
           const usage = await seat.cli.check(slot.agent, [actor.model])
@@ -104,7 +113,7 @@ export async function prepare(
           return { cli: seat.cli, close }
         } catch (e) {
           await close(false)
-          throw e
+          throw new IdleFailure(e, 'PREFLIGHT_FAILED')
         }
       }
       await pause(500, undefined, { signal })

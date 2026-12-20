@@ -4,9 +4,9 @@ import { model, requestSchema } from '../config/index.ts'
 import type { Model } from '../config/index.ts'
 import { validateWait } from '../executor/index.ts'
 import type { Receipt } from '../executor/index.ts'
-import type { Channel } from './ipc.ts'
-import type { Orca } from './cli.ts'
-import type { Files } from './files.ts'
+import { maxFrame, type Channel } from './ipc.ts'
+import { MissingFinal, type Orca } from './cli.ts'
+import { IdleFailure, closeCode, type Closed } from './closed.ts'
 
 export const hello = z.strictObject({
   profile: z.string().regex(/^orca-1\.4\.316-[a-f0-9]{64}$/),
@@ -39,7 +39,7 @@ const initial = z.strictObject({
 })
 export interface Seat {
   cli: Orca
-  close: (collect: boolean) => Promise<Files>
+  close: (collect: boolean) => Promise<Closed>
 }
 export interface Pool {
   info: Hello
@@ -69,11 +69,30 @@ export async function serveLane(pool: Pool, wire: Channel, signal: AbortSignal) 
   const prompt = canonical({ instructions: plan.prompts[kind], task: plan.request.task, patch: g.patch })
   if (Buffer.byteLength(prompt) > 120000) throw Error('PROMPT_LIMIT')
   pool.reserve(canonical([g.run, g.step]))
-  const seat = await pool.open(actor, kind === 'write', files, signal)
+  let seat: Seat
+  let session: string
+  try {
+    seat = await pool.open(actor, kind === 'write', files, signal)
+    try {
+      signal.throwIfAborted()
+      session = await seat.cli.launch(actor)
+    } catch (e) {
+      await seat.close(false)
+      throw new IdleFailure(e, 'LAUNCH_FAILED')
+    }
+  } catch (e) {
+    if (!(e instanceof IdleFailure)) throw e
+    return send({
+      stopped: true,
+      epoch: g.epoch,
+      run: g.run,
+      step: g.step,
+      error: closeCode.parse(e.message),
+    })
+  }
   let closed = false
   try {
-    signal.throwIfAborted()
-    const session = await seat.cli.launch(actor)
+    let delivered = false
     await send({ session })
     let state: 'send' | 'wait' | 'read' | 'end' = 'send'
     let previous: Receipt | undefined,
@@ -88,31 +107,53 @@ export async function serveLane(pool: Pool, wire: Channel, signal: AbortSignal) 
         .parse(await wire.receive())
       if (m.op === 'stop') {
         closed = true
-        return await send({ session, files: await seat.close(kind === 'write' && state === 'end') })
+        const result = await seat.close(kind === 'write' && delivered)
+        // Even a result with too many encoded path bytes must return the stop ack.
+        if (result.files && Buffer.byteLength(JSON.stringify(result.files)) > maxFrame - 256)
+          return await send({ session, stopped: true, error: 'SIZE' })
+        return await send({ session, stopped: true, ...result })
       }
       if (m.op !== state || m.request !== (state === 'send' ? undefined : previous?.request))
         throw Error('BAD_TRANSITION')
-      if (m.op === 'send') {
-        const r = await seat.cli.send(
-          turn++ === 0 ? prompt : 'Reformat your previous review as JSON only.',
-        )
-        if (r.request === previous?.request) throw Error('REUSED_REQUEST')
-        previous = r
-        state = 'wait'
-        await send(r)
-      } else if (m.op === 'wait') {
-        const w = await seat.cli.wait(previous!)
-        try {
-          if (validateWait(previous!, w)) state = 'read'
-        } catch {
-          state = 'end'
+      let value: unknown
+      try {
+        if (m.op === 'send') {
+          const r = await seat.cli.send(
+            turn++ === 0 ? prompt : 'Reformat your previous review as JSON only.',
+          )
+          if (r.request === previous?.request) throw Error('REUSED_REQUEST')
+          previous = r
+          state = 'wait'
+          value = r
+        } else if (m.op === 'wait') {
+          const w = await seat.cli.wait(previous!)
+          try {
+            if (validateWait(previous!, w)) state = 'read'
+          } catch {
+            state = 'end'
+          }
+          value = w
+        } else {
+          const r = await seat.cli.read(previous!)
+          delivered = true
+          state = kind === 'review' && turn <= plan.workflow.formatRetries ? 'send' : 'end'
+          value = r
         }
-        await send(w)
-      } else {
-        const r = await seat.cli.read(previous!)
-        state = kind === 'review' && turn <= plan.workflow.formatRetries ? 'send' : 'end'
-        await send(r)
+      } catch (e) {
+        // Leave the control channel usable for a separate stop acknowledgement.
+        state = 'end'
+        value =
+          e instanceof MissingFinal
+            ? {
+                ...previous,
+                complete: false,
+                truncated: e.truncated,
+                entries: e.entries,
+                text: '',
+              }
+            : { session, error: 'COMMAND_FAILED' }
       }
+      await send(value)
     }
   } finally {
     if (!closed) await seat.close(false)

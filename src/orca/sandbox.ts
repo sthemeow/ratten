@@ -5,7 +5,8 @@ import { createInterface } from 'node:readline'
 import { join } from 'node:path'
 import { mkdirSync, mkdtempSync, rmSync, lstatSync, realpathSync, existsSync } from 'node:fs'
 import { z } from 'zod'
-import { pack, restore } from './files.ts'
+import { diagnostic, type Closed } from './closed.ts'
+import { collectFiles, restore } from './files.ts'
 import { Orca, versions } from './cli.ts'
 import type { Seat } from './protocol.ts'
 export type Slot = { name: string; agent: 'claude' | 'codex' }
@@ -140,20 +141,39 @@ export function createSeat(slot: Slot, write: boolean, files: unknown): Sandbox 
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const work = mkdtempSync(join(root, 'lane-'))
   try {
-    restore(work, files)
+    const tracked = restore(work, files)
+    return supervise(
+      spawn('/usr/bin/bwrap', args(slot, login, work, write), {
+        env: {},
+        stdio: ['pipe', 'pipe', 'ignore'],
+      }),
+      work,
+      tracked,
+    )
   } catch (e) {
     rmSync(work, { recursive: true, force: true })
     throw e
   }
-  const worker = spawn('/usr/bin/bwrap', args(slot, login, work, write), {
-    env: {},
-    stdio: ['pipe', 'pipe', 'ignore'],
-  })
+}
+
+export function supervise(
+  worker: import('node:child_process').ChildProcessByStdio<
+    import('node:stream').Writable,
+    import('node:stream').Readable,
+    null
+  >,
+  work: string,
+  tracked: readonly string[],
+): Sandbox {
   worker.stdin.on('error', () => {})
-  const exit = new Promise<boolean>((resolve) => {
-    worker.once('error', () => resolve(false))
-    worker.once('close', (code, signal) => resolve(code === 0 && !signal))
+  const exit = new Promise<number | null>((resolve) => {
+    worker.on('error', () => {
+      if (!worker.pid) resolve(-1)
+    })
+    worker.once('close', (code) => resolve(code))
   })
+  const failure = (code: number | null) =>
+    code === 21 ? 'LOGIN_REQUIRED' : code === 20 ? 'VERSION_MISMATCH' : 'WORKER_FAILED'
   const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]()
   let peak = 0,
     port = 0
@@ -162,7 +182,7 @@ export function createSeat(slot: Slot, write: boolean, files: unknown): Sandbox 
     try {
       worker.stdin.write(JSON.stringify(cmd) + '\n')
       const line = await lines.next()
-      if (line.done) throw Error('SEAT_UNAVAILABLE')
+      if (line.done) throw Error(failure(await exit))
       const r = z
         .object({
           code: z.int(),
@@ -183,17 +203,35 @@ export function createSeat(slot: Slot, write: boolean, files: unknown): Sandbox 
     cli,
     memory: () => peak,
     port: () => port,
-    close: async (collect) => {
-      // Only a normal exit of the PID namespace supervisor confirms a stop.
+    close: async (collect): Promise<Closed> => {
       worker.stdin.end()
-      const timeout = setTimeout(() => worker.kill('SIGKILL'), 10000)
+      let timer: NodeJS.Timeout | undefined
+      const code = await Promise.race([
+        exit,
+        new Promise<null>((resolve) => {
+          timer = setTimeout(() => {
+            worker.kill('SIGKILL')
+            resolve(null)
+          }, 10000)
+        }),
+      ]).finally(() => clearTimeout(timer))
+      // A signal or missed deadline is not an acknowledgement from the
+      // namespace supervisor. Keep the reservation and workspace for inspection.
+      if (code === null) throw Error('STOP_UNKNOWN')
+      let result: Closed
       try {
-        if (!(await exit)) throw Error('STOP_UNKNOWN')
-        return collect ? pack(work) : []
+        if (code !== 0) return { error: failure(code) }
+        result = { files: collect ? collectFiles(work, tracked) : [] }
+      } catch (e) {
+        return { error: diagnostic(e, 'DELIVERY_INVALID') }
       } finally {
-        clearTimeout(timeout)
-        rmSync(work, { recursive: true, force: true })
+        try {
+          rmSync(work, { recursive: true, force: true })
+        } catch {
+          console.error('WORKSPACE_CLEANUP_FAILED')
+        }
       }
+      return result
     },
   }
 }

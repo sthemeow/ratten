@@ -29,7 +29,10 @@ export interface Executor {
   launch(job: Job): Promise<Launch>
   send(handle: Launch, prompt: string, signal: AbortSignal): Promise<Receipt>
   wait(receipt: Receipt, signal: AbortSignal): Promise<Wait>
-  read(receipt: Receipt, signal: AbortSignal): Promise<Receipt & { text: string; complete: boolean }>
+  read(
+    receipt: Receipt,
+    signal: AbortSignal,
+  ): Promise<Receipt & { text: string; complete: boolean; truncated?: boolean; entries?: number }>
   stop(handle: Launch): Promise<void>
 }
 export class Failure extends Error {
@@ -39,6 +42,9 @@ export class Failure extends Error {
     this.unknown = unknown
   }
 }
+// Never constructed on a lost reply: the executor positively established
+// that no worker remains, even though the operation failed.
+export class ConfirmedFailure extends Failure {}
 export function validateWait(r: Receipt, w: Wait) {
   if (!r.request || !r.session || w.request !== r.request || w.session !== r.session)
     throw new Failure('unbound', true)

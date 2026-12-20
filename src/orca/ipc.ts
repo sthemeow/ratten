@@ -3,7 +3,7 @@ import { createConnection, createServer, type Socket } from 'node:net'
 import { once } from 'node:events'
 import { chmodSync } from 'node:fs'
 import { z } from 'zod'
-const max = 26 * 1024 * 1024
+export const maxFrame = 26 * 1024 * 1024
 export function uid(name: 'racer' | 'orca-racer') {
   const id = Number(execFileSync('/usr/bin/id', ['-u', name], { env: {}, timeout: 3000 }).toString())
   if (!Number.isSafeInteger(id) || id <= 0) throw Error('BAD_UID')
@@ -39,7 +39,7 @@ export class Channel {
       const { done, value } = await this.source.next()
       if (done) throw Error('EOF')
       size += value.length
-      if (size > max) throw Error('IPC_LIMIT')
+      if (size > maxFrame) throw Error('IPC_LIMIT')
       const end = value.indexOf(10)
       parts.push(value)
       if (end >= 0) {
@@ -50,7 +50,7 @@ export class Channel {
   }
   async send(obj: unknown) {
     const wire = JSON.stringify(obj) + '\n'
-    if (Buffer.byteLength(wire) > max) throw Error('IPC_LIMIT')
+    if (Buffer.byteLength(wire) > maxFrame) throw Error('IPC_LIMIT')
     if (!this.socket.write(wire)) await once(this.socket, 'drain')
   }
   async rpc(request: unknown, signal?: AbortSignal) {

@@ -20,6 +20,7 @@ export type Run = {
   status: 'running' | 'cancelled' | 'complete' | 'expired'
   deadline: number
   rows: Row[]
+  truncated?: boolean
   stopPending: number
 }
 export type Lease = { run: string; step: string; epoch: number; until: number }
@@ -125,6 +126,12 @@ export class Store {
       id,
       status: r.status as Run['status'],
       deadline: Number(r.deadline),
+      truncated: !!this.db
+        .prepare(
+          `SELECT 1 FROM attempt a JOIN receipt r ON a.epoch=r.epoch
+        WHERE a.run=? AND r.operation='transcript' AND json_extract(r.payload,'$.truncated')=1 LIMIT 1`,
+        )
+        .get(id),
       stopPending: Number(
         this.db
           .prepare(
@@ -232,7 +239,7 @@ export class Store {
     })
   }
   // Only a stop acknowledgement may outlive cancellation. It cannot complete a step.
-  confirmStop(l: Lease, session: string) {
+  confirmStop(l: Lease, session: string | null) {
     this.tx(() => {
       const change = this.db
         .prepare(

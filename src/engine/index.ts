@@ -2,7 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { requestSchema } from '../config/index.ts'
-import { Failure, validateWait, type Executor } from '../executor/index.ts'
+import { ConfirmedFailure, Failure, validateWait, type Executor } from '../executor/index.ts'
 import { compile, canonical, type Step } from '../plan/index.ts'
 import { render, summary } from '../report/index.ts'
 import { review } from '../review/index.ts'
@@ -286,7 +286,11 @@ export class Engine {
       patch: diff?.toString('base64') ?? null,
     }
     record('launch.intent', { role, model: actor.model, family: actor.family })
-    const handle = await exec.launch({ actor, role, cwd, signal, grant }).catch(() => {
+    const handle = await exec.launch({ actor, role, cwd, signal, grant }).catch((e) => {
+      if (e instanceof ConfirmedFailure) {
+        this.store.confirmStop(lease, null)
+        throw e
+      }
       throw new Failure('executor_error', true)
     })
     try {
@@ -329,8 +333,14 @@ export class Engine {
           await delay(10, undefined, { signal })
         }
         const answer = await exec.read(r, signal)
-        if (!answer.complete || answer.session !== r.session || answer.request !== r.request)
+        if (answer.session !== r.session || answer.request !== r.request)
           throw new Failure('unbound', true)
+        if (answer.entries !== undefined)
+          record('transcript', { turn, entries: answer.entries, truncated: answer.truncated === true })
+        if (!answer.complete) {
+          if (answer.entries !== undefined) throw new Failure('final_missing')
+          throw new Failure('unbound', true)
+        }
         if (role === 'write') return 0
         const parsed = review(answer.text, plan.workflow.blockOn)
         if (!parsed) continue
@@ -351,7 +361,11 @@ export class Engine {
             timer = setTimeout(reject, exec.stopMs ?? 15000)
           }),
         ])
-      } catch {
+      } catch (e) {
+        if (e instanceof ConfirmedFailure) {
+          this.store.confirmStop(lease, handle.session)
+          throw e
+        }
         throw new Failure('stop_unknown', true)
       } finally {
         clearTimeout(timer)
