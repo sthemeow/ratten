@@ -37,8 +37,27 @@ export const requestSchema = z.strictObject({
   overrides: overrides.default({}),
 })
 const duration = z.int().min(50).max(3_600_000)
+export const seatPolicy = z.strictObject({
+  claudeWriter: z
+    .array(z.enum(['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash']))
+    .min(1)
+    .max(6)
+    .refine((v) => new Set(v).size === v.length)
+    .default(['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash']),
+  codexSandbox: z.enum(['nested', 'outer']).default('nested'),
+})
+export type SeatPolicy = z.infer<typeof seatPolicy>
 const workflow = z.strictObject({
   version: z.literal(1),
+  tools: seatPolicy.prefault({}),
+  display: z
+    .strictObject({
+      name: z.string().trim().min(1).max(80),
+      purpose: z.string().trim().min(1).max(240),
+      inputs: z.tuple([z.literal('title'), z.literal('objective'), z.literal('acceptance')]),
+      estimateUSD: z.number().nonnegative(),
+    })
+    .optional(),
   lanes,
   allow: z.array(z.enum(['lanes', 'suite', 'formatRetries'])),
   steps: z.strictObject({ write: deps, seal: deps, test: deps, review: deps, report: deps }),

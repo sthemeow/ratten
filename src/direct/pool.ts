@@ -77,7 +77,7 @@ export async function prepare(
   const capacity = Math.min(config.seats.length, Math.floor((available() - config.reserveMiB) / per))
   if (capacity < 1) throw Error('MEMORY_LOW')
   const info = {
-    profile: 'direct-' + sha(canonical({ config, versions, protocol: 4 })),
+    profile: 'direct-' + sha(canonical({ config, versions, protocol: 5 })),
     actors: config.actors,
     capacity,
   }

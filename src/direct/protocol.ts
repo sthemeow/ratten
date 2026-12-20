@@ -1,6 +1,6 @@
 import { z } from 'zod'
 import { canonical, sha } from '../plan/index.ts'
-import { model, requestSchema } from '../config/index.ts'
+import { model, requestSchema, seatPolicy } from '../config/index.ts'
 import type { Model } from '../config/index.ts'
 import { validateWait } from '../executor/index.ts'
 import type { Receipt } from '../executor/index.ts'
@@ -28,7 +28,7 @@ const initial = z.strictObject({
       .object({
         execution: z.string(),
         request: requestSchema,
-        workflow: z.object({ formatRetries: z.int().min(0).max(2) }).passthrough(),
+        workflow: z.object({ tools: seatPolicy, formatRetries: z.int().min(0).max(2) }).passthrough(),
         prompts: z.object({ write: z.string(), review: z.string() }),
         steps: z.array(
           z.object({ id: z.string(), kind: z.string(), actor: model.nullable() }).passthrough(),
@@ -75,7 +75,7 @@ export async function serveLane(pool: Pool, wire: Channel, signal: AbortSignal) 
     seat = await pool.open(actor, kind === 'write', files, signal)
     try {
       signal.throwIfAborted()
-      session = await seat.cli.launch(actor)
+      session = await seat.cli.launch(actor, plan.workflow.tools)
     } catch (e) {
       await seat.close(false)
       throw new IdleFailure(e, 'LAUNCH_FAILED')

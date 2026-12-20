@@ -1,5 +1,6 @@
 """One fixed CLI inside a disposable seat. EOF cancels the whole PID namespace."""
 import json
+import re
 import os
 import subprocess
 import sys
@@ -65,9 +66,8 @@ def main():
                 data=b''
             code=out.wait()
             reader.join(1)
-            quota=code!=0 and any(s in diagnostic.lower() for s in
-                (b'usage limit',b'quota exceeded',b'insufficient_quota',b'out of credits',b'rate limit'))
-            print(json.dumps(dict(code=code,stdout=data.decode(),memory=pss(),noQuota=quota)),flush=True)
+            quota=code!=0 and bool(re.search(rb'billing_error|credit balance is too low|usage limit|rate.limit|out of credits|quota exceeded|insufficient.quota|reached your .*limit|hit your .*limit',diagnostic,re.I))
+            print(json.dumps(dict(code=code,stdout=data.decode('utf-8','replace'),memory=pss(),noQuota=quota)),flush=True)
         os._exit(0)
     # Monitor controller EOF while listen waits on model output. A separate
     # inherited descriptor is unnecessary: poll reports HUP even during reads.

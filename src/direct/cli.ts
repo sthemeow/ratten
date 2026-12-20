@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
 import { modelId } from '../executor/evidence.ts'
-import type { Model } from '../config/index.ts'
+import { seatPolicy, type SeatPolicy, type Model } from '../config/index.ts'
 import type { Receipt, Wait } from '../executor/index.ts'
 export const versions = { claude: '2.1.353', codex: '0.179.0' } as const
 export type Raw = { code: number; stdout: string; noQuota?: boolean }
@@ -18,7 +18,12 @@ export class MissingFinal extends Error {
   entries = 0
   truncated = false
 }
-export function command(actor: Model, write: boolean, resume?: string) {
+export function command(
+  actor: Model,
+  write: boolean,
+  resume?: string,
+  policy: SeatPolicy = seatPolicy.parse({}),
+) {
   const { model, effort } = actor
   if (resume) id.parse(resume)
   if (actor.agent === 'claude')
@@ -34,7 +39,8 @@ export function command(actor: Model, write: boolean, resume?: string) {
       '--permission-mode',
       write ? 'acceptEdits' : 'dontAsk',
       '--tools',
-      write ? 'Read,Glob,Grep,Edit,Write' : 'Read,Glob,Grep',
+      write ? policy.claudeWriter.join(',') : 'Read,Glob,Grep',
+      ...(write ? ['--allowedTools', policy.claudeWriter.join(',')] : []),
       ...(resume ? ['--resume', resume] : []),
     ]
   if (actor.agent !== 'codex') throw Error('MISSING_AGENT')
@@ -47,16 +53,25 @@ export function command(actor: Model, write: boolean, resume?: string) {
     '-c',
     'model_reasoning_effort="' + effort + '"',
     '--sandbox',
-    write ? 'workspace-write' : 'read-only',
+    policy.codexSandbox === 'outer' ? 'danger-full-access' : write ? 'workspace-write' : 'read-only',
     ...(resume ? ['resume', resume] : []),
     '-',
   ]
 }
+const quota =
+  /billing_error|credit balance is too low|usage limit|rate.limit|out of credits|quota exceeded|insufficient.quota|reached your .*limit|hit your .*limit/i
 export function parseStream(agent: string, raw: Raw, resume?: string) {
   if (raw.noQuota) throw Error('NO_QUOTA')
   for (const line of raw.stdout.split('\n')) {
     if (!line.trim()) continue
-    const e = JSON.parse(line)
+    let e
+    try {
+      e = JSON.parse(line)
+    } catch {
+      if (raw.code !== 0 && quota.test(line)) throw Error('NO_QUOTA')
+      continue
+    }
+    if (!e) continue
     const reason =
       e.type === 'error'
         ? e.message
@@ -67,10 +82,7 @@ export function parseStream(agent: string, raw: Raw, resume?: string) {
             : null
     if (
       (e.type === 'assistant' && ['rate_limit', 'billing_error'].includes(e.error)) ||
-      (typeof reason === 'string' &&
-        /usage limit|rate.limit|out of credits|quota exceeded|insufficient.quota|reached your .*limit|hit your .*limit/i.test(
-          reason,
-        ))
+      (typeof reason === 'string' && quota.test(reason))
     )
       throw Error('NO_QUOTA')
   }
@@ -116,7 +128,11 @@ export function parseStream(agent: string, raw: Raw, resume?: string) {
         if (!started) throw Error('BAD_ORDER')
         if (e.item.type === 'agent_message' && (!e.item.phase || e.item.phase === 'final_answer'))
           text = e.item.text
-        if (e.item.type === 'error' && e.item.message.startsWith('model rerouted:')) {
+        if (
+          e.item.type === 'error' &&
+          typeof e.item.message === 'string' &&
+          e.item.message.startsWith('model rerouted:')
+        ) {
           rerouted = modelId.parse(/^model rerouted: \S+ -> (\S+) \(/.exec(e.item.message)?.[1])
         }
       }
@@ -153,7 +169,9 @@ export class Direct {
     this.agent = agent
     return null
   }
-  async launch(actor: Model) {
+  private policy = seatPolicy.parse({})
+  async launch(actor: Model, policy?: SeatPolicy) {
+    this.policy = seatPolicy.parse(policy ?? {})
     if (this.session || actor.agent !== this.agent) throw Error('BAD_LAUNCH')
     this.session = randomUUID()
     this.actor = actor
@@ -161,10 +179,14 @@ export class Direct {
   }
   async send(prompt: string) {
     if (!this.actor || this.pending) throw Error('BAD_SEND')
+    this.noQuota = false
     this.request = randomUUID()
     this.turns++
     this.answer = undefined
-    this.pending = this.invoke({ args: command(this.actor, this.write, this.native), prompt })
+    this.pending = this.invoke({
+      args: command(this.actor, this.write, this.native, this.policy),
+      prompt,
+    })
       .then((raw) => {
         const result = parseStream(this.agent, raw, this.native)
         this.native = result.native

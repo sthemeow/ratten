@@ -29,7 +29,7 @@ function rollout(home: string, native: string) {
     if (!line.trim()) continue
     const r = JSON.parse(line)
     if (r.type === 'session_meta') {
-      if (meta || r.payload.id !== native) return []
+      if (r.payload.id !== native) return []
       meta = true
     }
     if (r.type === 'turn_context') {
