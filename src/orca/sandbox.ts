@@ -7,6 +7,7 @@ import { mkdirSync, mkdtempSync, rmSync, lstatSync, realpathSync, existsSync } f
 import { z } from 'zod'
 import { diagnostic, type Closed } from './closed.ts'
 import { collectFiles, restore } from './files.ts'
+import { readEvidence } from './evidence.ts'
 import { Orca, versions } from './cli.ts'
 import type { Seat } from './protocol.ts'
 export type Slot = { name: string; agent: 'claude' | 'codex' }
@@ -34,7 +35,7 @@ export function loginFile(dir: string, slot: Slot) {
     throw Error('LOGIN_REQUIRED')
   return file
 }
-export function args(slot: Slot, login: string, work: string, write: boolean) {
+export function args(slot: Slot, login: string, work: string, write: boolean, history: string) {
   const auth = slot.agent === 'codex' ? '.codex/auth.json' : '.claude/.credentials.json'
   const env = {
     PATH: '/opt/orca/bin:/opt/node/bin:/opt/tools/bin:/usr/bin:/bin',
@@ -96,7 +97,8 @@ export function args(slot: Slot, login: string, work: string, write: boolean) {
     '/tmp',
     '--tmpfs',
     '/home',
-    '--dir',
+    '--bind',
+    history,
     '/home/seat',
     '--ro-bind',
     login,
@@ -140,17 +142,21 @@ export function createSeat(slot: Slot, write: boolean, files: unknown): Sandbox 
   const root = join(dir, 'work')
   mkdirSync(root, { recursive: true, mode: 0o700 })
   const work = mkdtempSync(join(root, 'lane-'))
+  let history: string | undefined
   try {
+    history = mkdtempSync(join(root, 'home-'))
     const tracked = restore(work, files)
     return supervise(
-      spawn('/usr/bin/bwrap', args(slot, login, work, write), {
+      spawn('/usr/bin/bwrap', args(slot, login, work, write, history), {
         env: {},
         stdio: ['pipe', 'pipe', 'ignore'],
       }),
       work,
       tracked,
+      history,
     )
   } catch (e) {
+    if (history) rmSync(history, { recursive: true, force: true })
     rmSync(work, { recursive: true, force: true })
     throw e
   }
@@ -164,6 +170,7 @@ export function supervise(
   >,
   work: string,
   tracked: readonly string[],
+  history?: string,
 ): Sandbox {
   worker.stdin.on('error', () => {})
   const exit = new Promise<number | null>((resolve) => {
@@ -221,14 +228,18 @@ export function supervise(
       let result: Closed
       try {
         if (code !== 0) return { error: failure(code) }
-        result = { files: collect ? collectFiles(work, tracked) : [] }
+        const { session, agent, turns } = cli.identity()
+        const evidence = history && readEvidence(history, session, agent, turns)
+        result = { files: collect ? collectFiles(work, tracked) : [], ...(evidence ? { evidence } : {}) }
       } catch (e) {
         return { error: diagnostic(e, 'DELIVERY_INVALID') }
       } finally {
-        try {
-          rmSync(work, { recursive: true, force: true })
-        } catch {
-          console.error('WORKSPACE_CLEANUP_FAILED')
+        for (const path of [history, work]) {
+          try {
+            if (path) rmSync(path, { recursive: true, force: true })
+          } catch {
+            console.error('WORKSPACE_CLEANUP_FAILED')
+          }
         }
       }
       return result

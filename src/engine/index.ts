@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { requestSchema } from '../config/index.ts'
+import { modelIssue } from '../executor/evidence.ts'
 import { ConfirmedFailure, Failure, validateWait, type Executor } from '../executor/index.ts'
 import { compile, canonical, type Step } from '../plan/index.ts'
 import { render, summary } from '../report/index.ts'
@@ -41,6 +42,11 @@ function eligible(run: Run, lane: string, vault: Vault) {
       b.model !== (step.actor?.model ?? null)
     )
       throw new Failure('mismatch')
+    if (step.actor && run.plan.execution !== 'fake') {
+      const issue = modelIssue(step.actor, row.result.evidence)
+      if (issue) throw new Failure(issue)
+      if (row.verifiedSession !== row.result.evidence?.session) throw new Failure('mismatch')
+    }
     if (step.kind === 'baseline' || step.kind === 'write' || step.kind === 'seal') continue
     if (
       row.result.head !== s.head ||
@@ -150,13 +156,9 @@ export class Engine {
   export(id: string, candidate: number, path: string) {
     writeFileSync(path, this.patch(id, candidate), { flag: 'wx', mode: 0o600 })
   }
-  patch(id: string, candidate: number, manual = false) {
+  patch(id: string, candidate: number) {
     const run = this.store.get(id)
-    if (
-      run.plan.execution !== (this.executor.profile ?? 'fake') ||
-      (run.plan.execution !== 'fake' && !manual)
-    )
-      throw Error('UNVERIFIED')
+    if (run.plan.execution !== (this.executor.profile ?? 'fake')) throw Error('UNVERIFIED')
     const lane = run.plan.matrix[candidate - 1]?.lane
     if (
       run.status !== 'complete' ||
@@ -198,8 +200,8 @@ export class Engine {
     const monitor = setInterval(() => {
       if (Date.now() >= lease.until || this.store.get(run.id).status !== 'running') c.abort()
     }, 50)
+    let result: Result = { code: 'ok' }
     try {
-      let result: Result = { code: 'ok' }
       switch (step.kind) {
         case 'baseline': {
           try {
@@ -212,7 +214,7 @@ export class Engine {
           break
         }
         case 'write':
-          await this.session(job, vault.checkout(step.lane), c.signal)
+          await this.session(job, vault.checkout(step.lane), c.signal, result)
           break
         case 'seal': {
           const s = vault.seal(step.lane)
@@ -233,9 +235,9 @@ export class Engine {
           const s = snapshot(run, step.lane)
           const dir = vault.copy(s, true)
           try {
-            const issues = await this.session(job, dir, c.signal, vault.check(s))
+            const issues = await this.session(job, dir, c.signal, result, vault.check(s))
             if (vault.tree(dir) !== s.tree) throw new Failure('mismatch')
-            result = { code: 'ok', ...s, issues }
+            result = { ...result, ...s, issues }
           } finally {
             removeCopy(dir)
           }
@@ -265,14 +267,20 @@ export class Engine {
                     ? 'verification_failed'
                     : 'internal',
             )
-      this.store.finish(lease, f.unknown ? 'unknown' : 'failed', { code: f.message })
+      this.store.finish(lease, f.unknown ? 'unknown' : 'failed', { ...result, code: f.message })
     } finally {
       clearInterval(monitor)
       group.delete(c)
       if (!group.size) this.controllers.delete(run.id)
     }
   }
-  private async session({ lease, step, run }: Claim, cwd: string, signal: AbortSignal, diff?: Buffer) {
+  private async session(
+    { lease, step, run }: Claim,
+    cwd: string,
+    signal: AbortSignal,
+    result: Result,
+    diff?: Buffer,
+  ) {
     const actor = step.actor!
     const role = step.kind === 'write' ? 'write' : 'review'
     const exec = this.executor
@@ -314,15 +322,6 @@ export class Engine {
           })
         if (r.session !== handle.session || !r.request) throw new Failure('unbound', true)
         record('send', r)
-        if (run.plan.execution !== 'fake')
-          record('model.evidence', {
-            ...r,
-            model: actor.model,
-            family: actor.family,
-            modelLevel: 1,
-            familyLevel: 1,
-            actual: null,
-          })
         while (true) {
           signal.throwIfAborted()
           const w = await exec.wait(r, signal)
@@ -354,8 +353,9 @@ export class Engine {
       throw new Failure('executor_error', true)
     } finally {
       let timer: NodeJS.Timeout | undefined
+      let evidence
       try {
-        await Promise.race([
+        evidence = await Promise.race([
           exec.stop(handle),
           new Promise<never>((_, reject) => {
             timer = setTimeout(reject, exec.stopMs ?? 15000)
@@ -371,6 +371,10 @@ export class Engine {
         clearTimeout(timer)
       }
       this.store.confirmStop(lease, handle.session)
+      if (evidence && evidence.session === handle.session && run.plan.execution !== 'fake') {
+        result.evidence = evidence
+        record('model.evidence', evidence)
+      }
     }
   }
 }

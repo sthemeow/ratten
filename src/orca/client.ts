@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { connect, type Channel } from './ipc.ts'
+import { evidence } from '../executor/evidence.ts'
 import { ConfirmedFailure } from '../executor/index.ts'
 import { closeCode, diagnostic } from './closed.ts'
 import { pack, restore } from './files.ts'
@@ -111,7 +112,7 @@ export class Remote implements Executor {
       const result = z
         .union([
           z.strictObject({ ...ack, error: closeCode }),
-          z.strictObject({ ...ack, files: z.array(z.unknown()) }),
+          z.strictObject({ ...ack, files: z.array(z.unknown()), evidence: z.unknown().optional() }),
         ])
         .parse(value)
       if ('error' in result) throw new ConfirmedFailure(result.error.toLowerCase())
@@ -122,6 +123,8 @@ export class Remote implements Executor {
           throw new ConfirmedFailure(diagnostic(e, 'DELIVERY_INVALID').toLowerCase())
         }
       }
+      const proof = evidence.safeParse(result.evidence)
+      if (proof.success && proof.data.session === h.session) return proof.data
     } finally {
       wire.close()
       this.live.delete(h.session)

@@ -109,7 +109,7 @@ export async function serveLane(pool: Pool, wire: Channel, signal: AbortSignal) 
         closed = true
         const result = await seat.close(kind === 'write' && delivered)
         // Even a result with too many encoded path bytes must return the stop ack.
-        if (result.files && Buffer.byteLength(JSON.stringify(result.files)) > maxFrame - 256)
+        if (result.files && Buffer.byteLength(JSON.stringify(result)) > maxFrame - 256)
           return await send({ session, stopped: true, error: 'SIZE' })
         return await send({ session, stopped: true, ...result })
       }

@@ -190,7 +190,7 @@ test('seat may not inherit auth or host filesystem and file transfer refuses esc
   assert.equal(loginFile(root, slot), file)
   chmodSync(file, 0o644)
   assert.throws(() => loginFile(root, slot))
-  const setup = args(slot, file, '/example', false)
+  const setup = args(slot, file, '/example', false, '/private')
   for (const flag of ['--unshare-pid', '--die-with-parent', '--clearenv'])
     assert.ok(setup.includes(flag))
   assert.equal(setup[setup.indexOf('/example') - 1], '--ro-bind')
@@ -224,6 +224,14 @@ async function pair(
         port: () => 12345,
         memory: () => 250,
         close: async (collect) => ({
+          evidence: {
+            session: seat.cli.identity().session,
+            native: randomUUID(),
+            source: slot.agent === 'claude' ? 'message.model' : 'turn_context.model',
+            actual: slot.agent === 'claude' ? 'alpha' : 'beta',
+            changed: false,
+            observations: 1,
+          },
           files:
             collect && write
               ? [...(files as []), { path: 'answer.txt', data: 'NDIK', executable: false }]
@@ -253,7 +261,7 @@ async function pair(
   t.after(() => engine.close())
   return { root, path, engine, source, config, pool, ops, errors }
 }
-test('real socket and full pilot lifecycle: quiescent snapshot, evidence gate, explicit human warning and pick', async (t) => {
+test('real socket and full pilot lifecycle: quiescent snapshot, evidence gate, CLI model records and human pick', async (t) => {
   const { root, path, engine, source, config, ops, errors } = await pair(t)
   const identity = { self: randomUUID(), server: randomUUID(), handle: 'Racer' }
   const raft = new FakeRaft(identity)
@@ -290,17 +298,13 @@ test('real socket and full pilot lifecycle: quiescent snapshot, evidence gate, e
   const rid = (await send('run v1 repo=demo', [task])).split(' ')[1]
   assert.deepEqual(errors, [])
   assert.equal(ops.size, 4)
-  assert.equal(engine.status(rid).eligible, 0)
-  assert.equal(engine.status(rid).candidates[0].status, 'model_unverified')
-  assert.match(engine.report(rid), /model_level=1/)
-  assert.throws(() => engine.patch(rid, 1), /UNVERIFIED/)
+  assert.equal(engine.status(rid).eligible, 2)
+  assert.match(engine.report(rid), /actual=alpha source=message.model/)
+  assert.match(engine.report(rid), /actual=beta source=turn_context.model/)
   const choice = ' run=' + rid + ' candidate=1'
   assert.equal(await send('export' + choice), 'Racer rejected')
-  assert.equal(await send('pick' + choice + ' confirm=' + randomUUID()), 'Racer rejected')
-  const warning = await send('pick' + choice)
-  assert.match(warning, /cross_model_requested_unverified/)
-  assert.match(await send('pick' + choice + ' ' + warning.split(' ').at(-1)), /selected_unverified/)
-  assert.match(await send('export' + choice), /exported_unverified/)
+  assert.match(await send('pick' + choice), / selected$/)
+  assert.match(await send('export' + choice), / exported$/)
   assert.match(Buffer.from(raft.uploads.at(-1)!.file.bytes).toString(), /answer.txt/)
   const evil = await connect(path, uid)
   await assert.rejects(evil.rpc({ op: 'shell', args: ['untrusted'] }))
@@ -425,7 +429,7 @@ test('confirmed rejection releases both queue and seat, keeps diagnostics and pe
     assert.equal(result.unconfirmed_stops, 0, mode)
     const candidate = result.candidates[0]
     if (mode === 'truncated') {
-      assert.equal(candidate.status, 'model_unverified')
+      assert.equal(candidate.status, 'eligible')
       assert.match(engine.report(id), /对话记录已截断/)
       assert.equal(candidate.tests, 1)
       assert.equal(candidate.reviews, 1)
@@ -433,7 +437,7 @@ test('confirmed rejection releases both queue and seat, keeps diagnostics and pe
       assert.equal(candidate.status, 'failed')
       if (mode === 'FINAL_MISSING') assert.match(engine.report(id), /对话记录已截断/)
       assert.equal(candidate.reason, mode.toLowerCase())
-      assert.throws(() => engine.patch(id, 1, true), /NOT_ELIGIBLE/)
+      assert.throws(() => engine.patch(id, 1), /NOT_ELIGIBLE/)
     }
   }
   assert.deepEqual(errors, [])
@@ -485,75 +489,144 @@ test('shortened tool output cannot excuse a missing user turn in a full window',
   }
 })
 
-test('pilot binds both warning steps and export to the agent owner in a separate private conversation', async (t) => {
-  const { engine, source, config, root } = await pair(t)
-  const identity = { self: randomUUID(), server: randomUUID(), handle: 'Racer' }
-  const raft = new FakeRaft(identity)
-  const human = randomUUID()
-  const dm = (target: string, id: string, type = 'human') => ({
-    id: randomUUID(),
-    target: 'dm:@' + target,
-    senders: [{ type, id }],
-    pickers: [type === 'agent' ? human : id],
-    repositories: ['demo'],
-  })
-  const agent = dm('Helper', randomUUID(), 'agent'),
-    owner = dm('Owner', human),
-    other = dm('Other', randomUUID())
-  const policy = {
-    ...identity,
-    rooms: [agent, owner, other],
-    repositories: { demo: { repo: source, config } },
-  }
-  const bridge = new Bridge({ engine, raft, policy: () => policy, file: join(root, 'pilot-dm.db') })
-  t.after(() => bridge.close())
-  let seq = 0
-  async function send(peer: typeof agent, content: string, file?: string) {
-    raft.queue.push({
+for (const selection of ['manual', 'auto'])
+  test('private agent owner has exclusive export in ' + selection + ' mode', async (t) => {
+    const { engine, source, config, root } = await pair(t)
+    const identity = { self: randomUUID(), server: randomUUID(), handle: 'Racer' }
+    const raft = new FakeRaft(identity)
+    const wf = join(config, 'workflows/solo.yaml')
+    writeFileSync(wf, readFileSync(wf, 'utf8') + '\nselection: ' + selection + '\n')
+    const human = randomUUID()
+    const dm = (target: string, id: string, type = 'human') => ({
       id: randomUUID(),
-      sender: peer.senders[0],
-      channel: peer.id,
-      target: peer.target,
-      seq: ++seq,
-      timestamp: new Date().toISOString(),
-      original: true,
-      direct: true,
-      mentioned: false,
-      content,
-      attachments: file ? [file] : [],
+      target: 'dm:@' + target,
+      senders: [{ type, id }],
+      pickers: [type === 'agent' ? human : id],
+      repositories: ['demo'],
     })
-    const n = raft.posts.length
-    await bridge.sync()
-    return raft.posts.slice(n)
+    const agent = dm('Helper', randomUUID(), 'agent'),
+      owner = dm('Owner', human),
+      other = dm('Other', randomUUID())
+    const policy = {
+      ...identity,
+      rooms: [agent, owner, other],
+      repositories: { demo: { repo: source, config } },
+    }
+    const bridge = new Bridge({ engine, raft, policy: () => policy, file: join(root, 'pilot-dm.db') })
+    t.after(() => bridge.close())
+    let seq = 0
+    async function send(peer: typeof agent, content: string, file?: string) {
+      raft.queue.push({
+        id: randomUUID(),
+        sender: peer.senders[0],
+        channel: peer.id,
+        target: peer.target,
+        seq: ++seq,
+        timestamp: new Date().toISOString(),
+        original: true,
+        direct: true,
+        mentioned: false,
+        content,
+        attachments: file ? [file] : [],
+      })
+      const n = raft.posts.length
+      await bridge.sync()
+      return raft.posts.slice(n)
+    }
+    const task = randomUUID()
+    raft.files.set(
+      task,
+      Buffer.from(readFileSync('examples/request.yaml', 'utf8').replace('race', 'solo')),
+    )
+    const [plan] = await send(agent, 'plan v1 repo=demo', task)
+    const [accepted, a, b] = await send(agent, plan.content.replace('Racer ', 'run v1 '))
+    assert.equal(a.channel, agent.id)
+    assert.equal(b.channel, owner.id)
+    assert.match(b.content, /eligible=1/)
+    assert.equal(b.content.includes('auto_selected=1'), selection === 'auto')
+    assert.match(Buffer.from(raft.files.get(b.attachment!)!).toString(), /source=turn_context.model/)
+    const choice = ' run=' + accepted.content.split(' ')[1] + ' candidate=1'
+    for (const outsider of [agent, other]) {
+      assert.deepEqual(await send(outsider, 'pick' + choice), [])
+      assert.deepEqual(await send(outsider, 'export' + choice), [])
+    }
+    assert.deepEqual(await send(owner, 'pick' + choice + ' confirm=' + randomUUID()), [])
+    if (selection === 'manual') {
+      assert.equal((await send(owner, 'export' + choice))[0].content, 'Racer rejected')
+      assert.match((await send(owner, 'pick' + choice))[0].content, / selected$/)
+    }
+    assert.deepEqual(await send(agent, 'export' + choice), [])
+    const [exported] = await send(owner, 'export' + choice)
+    assert.equal(exported.channel, owner.id)
+    assert.match(exported.content, / exported$/)
+    assert.equal(raft.uploads.filter((u) => u.file.name === 'candidate.patch').length, 1)
+    assert.equal(raft.uploads.at(-1)?.channel, owner.id)
+  })
+
+test('a missing, unrelated, changed or mismatched model excludes the lane without losing stop confirmation', async (t) => {
+  let fault = ''
+  const { engine, config, source } = await pair(t, (seat, write, agent) => {
+    const close = seat.close
+    seat.close = async (collect) => {
+      const result = await close(collect)
+      if (!result.error && result.evidence && !write && agent === 'codex') {
+        if (fault === 'unbound') result.evidence.session = randomUUID()
+        if (fault === 'mismatch') result.evidence.actual = 'other'
+        if (fault === 'switched') result.evidence.source = 'model/rerouted'
+        if (fault === 'missing') delete result.evidence
+      }
+      return result
+    }
+  })
+  const request = yaml(readFileSync('examples/request.yaml', 'utf8'))
+  for (fault of ['missing', 'unbound', 'mismatch', 'switched']) {
+    const id = engine.start({ key: fault, principal: 'pilot', repo: source, config, request })
+    const r = await engine.run(id)
+    assert.equal(r.unconfirmed_stops, 0)
+    assert.equal(r.eligible, 1)
+    assert.equal(r.candidates[0].reason, 'model_' + (fault === 'unbound' ? 'missing' : fault))
+    assert.throws(() => engine.patch(id, 1), /NOT_ELIGIBLE/)
+    assert.ok(engine.patch(id, 2).length)
   }
-  const task = randomUUID()
-  raft.files.set(
-    task,
-    Buffer.from(readFileSync('examples/request.yaml', 'utf8').replace('race', 'solo')),
-  )
-  const [plan] = await send(agent, 'plan v1 repo=demo', task)
-  const [accepted, a, b] = await send(agent, plan.content.replace('Racer ', 'run v1 '))
-  assert.equal(a.channel, agent.id)
-  assert.equal(b.channel, owner.id)
-  assert.match(b.content, /cross_model_requested_unverified manual_candidates=1$/)
-  assert.match(
-    Buffer.from(raft.files.get(b.attachment!)!).toString(),
-    /Cross-model requested, unverified/,
-  )
-  const choice = ' run=' + accepted.content.split(' ')[1] + ' candidate=1'
-  const [warning] = await send(owner, 'pick' + choice)
-  assert.equal(warning.channel, owner.id)
-  const confirm = 'pick' + choice + ' ' + warning.content.split(' ').at(-1)
-  for (const outsider of [agent, other]) {
-    assert.deepEqual(await send(outsider, confirm), [])
-    assert.deepEqual(await send(outsider, 'export' + choice), [])
+})
+
+test('auto selection freezes with the workflow, prefers fewer findings, and rechecks the receipt at export', async (t) => {
+  const { engine, root, source, config } = await pair(t, (seat, write, agent) => {
+    if (!write && agent === 'codex')
+      seat.cli = transcript(agent, (key, r) => {
+        if (key === 'agent read') {
+          const messages = r.entries as { text: string }[]
+          messages[1].text = JSON.stringify({
+            verdict: 'pass',
+            findings: [
+              { severity: 'minor', path: 'answer.txt', line: 1, reason: 'style', reproduce: 'inspect' },
+            ],
+          })
+        }
+      }).cli
+  })
+  const request = yaml(readFileSync('examples/request.yaml', 'utf8'))
+  const input = { key: 'auto', principal: 'pilot', repo: source, config, request }
+  const file = join(config, 'workflows/race.yaml')
+  const before = engine.preview(input)
+  const original = readFileSync(file, 'utf8')
+  writeFileSync(file, original + '\nselection: auto\n')
+  assert.notEqual(before.plan_sha256, engine.preview(input).plan_sha256)
+  const id = engine.start(input)
+  writeFileSync(file, original)
+  const r = await engine.run(id)
+  assert.equal(r.eligible, 2)
+  assert.equal(r.automatic, 2)
+  assert.ok(engine.patch(id, 2).length)
+  const { DatabaseSync } = await import('node:sqlite')
+  const db = new DatabaseSync(join(root, 'engine/racer.db'))
+  try {
+    db.exec(
+      "DELETE FROM receipt WHERE operation='model.evidence' AND epoch IN (SELECT epoch FROM attempt WHERE step='Y.write')",
+    )
+  } finally {
+    db.close()
   }
-  assert.equal((await send(owner, 'export' + choice))[0].content, 'Racer rejected')
-  assert.match((await send(owner, confirm))[0].content, /selected_unverified/)
-  assert.deepEqual(await send(agent, 'export' + choice), [])
-  const [exported] = await send(owner, 'export' + choice)
-  assert.equal(exported.channel, owner.id)
-  assert.match(exported.content, /exported_unverified/)
-  assert.equal(raft.uploads.filter((u) => u.file.name === 'candidate.patch').length, 1)
-  assert.equal(raft.uploads.at(-1)?.channel, owner.id)
+  assert.throws(() => engine.patch(id, 2), /mismatch/)
+  assert.equal(engine.status(id).eligible, 1)
 })

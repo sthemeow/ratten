@@ -51,6 +51,7 @@ const workflow = z.strictObject({
     stepMs: duration,
     runMs: duration,
   }),
+  selection: z.enum(['manual', 'auto']).default('manual'),
   blockOn: z.enum(['major', 'critical']),
 })
 const suites = z.strictObject({

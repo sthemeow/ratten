@@ -10,9 +10,16 @@ export type Result = {
   patch?: string
   base?: string
   issues?: number
+  evidence?: import('../executor/evidence.ts').Evidence
   binding?: { run: string; plan: string; step: string; epoch: number; model: string | null }
 }
-export type Row = { epoch?: number; id: string; status: Outcome | 'pending' | 'active'; result: Result }
+export type Row = {
+  verifiedSession?: string
+  epoch?: number
+  id: string
+  status: Outcome | 'pending' | 'active'
+  result: Result
+}
 export type Run = {
   id: string
   plan: Plan
@@ -109,6 +116,14 @@ export class Store {
     const r = this.db.prepare('SELECT * FROM run WHERE id=?').get(id)
     if (!r) throw Error('NO_RUN')
     if (sha(String(r.plan)) !== r.plan_sha256) throw Error('PLAN_CHANGED')
+    // Bind the summary back to the same attempt's launch, evidence and stop receipts.
+    const session = this.db.prepare(`
+      SELECT json_extract(l.payload,'$.session') AS id FROM receipt l
+      JOIN receipt e USING(epoch) JOIN receipt t USING(epoch)
+      WHERE l.epoch=? AND l.operation='launch' AND e.operation='model.evidence'
+        AND t.operation='stopped'
+        AND json_extract(t.payload,'$.session')=json_extract(l.payload,'$.session')
+        AND e.payload=?`)
     const rows = this.db
       .prepare(
         `SELECT step.*, (SELECT MAX(a.epoch) FROM attempt a
@@ -116,12 +131,21 @@ export class Store {
        FROM step WHERE run=? ORDER BY rowid`,
       )
       .all(id)
-      .map((s) => ({
-        id: String(s.id),
-        epoch: s.epoch == null ? undefined : Number(s.epoch),
-        status: s.status as Row['status'],
-        result: JSON.parse(String(s.result)) as Result,
-      }))
+      .map((s) => {
+        const result = JSON.parse(String(s.result)) as Result
+        return {
+          id: String(s.id),
+          epoch: s.epoch == null ? undefined : Number(s.epoch),
+          status: s.status as Row['status'],
+          result,
+          ...(s.epoch && result.evidence
+            ? {
+                verifiedSession: session.get(s.epoch, canonical(result.evidence))?.id as
+                  string | undefined,
+              }
+            : {}),
+        }
+      })
     return {
       id,
       status: r.status as Run['status'],

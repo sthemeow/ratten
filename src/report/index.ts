@@ -1,3 +1,4 @@
+import { evidence, modelIssue } from '../executor/evidence.ts'
 import type { Run } from '../store/index.ts'
 const safe = new Set([
   'ok',
@@ -35,6 +36,8 @@ const safe = new Set([
   'final_missing',
   'not_structured',
   'model_mismatch',
+  'model_switched',
+  'model_missing',
   'working',
   'snapshot_invalid',
 ])
@@ -57,18 +60,27 @@ export function summary(run: Run) {
       failed?.result.code ?? (cancelled ? run.status : status === 'eligible' ? 'ok' : 'working')
     return {
       candidate: i + 1,
-      status:
-        reason === 'protected_path'
-          ? 'manual_review'
-          : pilot && status === 'eligible'
-            ? 'model_unverified'
-            : status,
+      status: reason === 'protected_path' ? 'manual_review' : status,
       reason: safe.has(reason) ? reason : 'internal',
       tests: rows.filter((r) => r.id.endsWith('.test') && r.status === 'ok').length,
       reviews: rows.filter((r) => r.id.includes('.review.') && r.status === 'ok').length,
     }
   })
+  const automatic =
+    run.plan.workflow.selection === 'auto' && run.status === 'complete'
+      ? candidates
+          .filter((c) => c.status === 'eligible')
+          .map((c) => {
+            const lane = run.plan.matrix[c.candidate - 1].lane
+            const issues = run.rows
+              .filter((r) => r.id.startsWith(lane + '.review.'))
+              .reduce((sum, r) => sum + (r.result.issues ?? 0), 0)
+            return { candidate: c.candidate, issues }
+          })
+          .sort((a, b) => a.issues - b.issues || a.candidate - b.candidate)[0]?.candidate
+      : undefined
   return {
+    automatic,
     run_id: run.id,
     status: run.status !== 'running' && run.stopPending > 0 ? 'stop_pending' : run.status,
     outcome: run.status === 'running' ? null : run.status,
@@ -86,11 +98,13 @@ export function render(run: Run) {
     ...(run.truncated ? ['Transcript truncated (对话记录已截断).'] : []),
     ...(r.mode === 'orca'
       ? [
-          'Cross-model requested, unverified. No live GUI. No automatic selection.',
+          'CLI session records (本地会话记录). No live GUI.',
           ...run.plan.steps
             .filter((s) => s.actor)
             .map((s, i) => {
               const row = run.rows.find((x) => x.id === s.id)!
+              const parsed = evidence.safeParse(row.result.evidence)
+              const e = parsed.success ? parsed.data : undefined
               return (
                 'Role ' +
                 (i + 1) +
@@ -99,7 +113,16 @@ export function render(run: Run) {
                 ' candidate=' +
                 (run.plan.matrix.findIndex((m) => m.lane === s.lane) + 1) +
                 ' ' +
-                (row.epoch ? 'model_level=1 family_level=1 actual=unknown' : 'actual=unknown')
+                'requested=' +
+                s.actor!.model +
+                ' actual=' +
+                (e?.actual ?? 'unknown') +
+                ' source=' +
+                (e?.source ?? 'none') +
+                ' observations=' +
+                (e?.observations ?? 0) +
+                ' result=' +
+                (modelIssue(s.actor!, e) ?? 'matched')
               )
             }),
         ]
@@ -114,6 +137,7 @@ export function render(run: Run) {
       r.unconfirmed_stops +
       ' eligible=' +
       r.eligible,
+    ...(r.automatic ? ['Automatic candidate=' + r.automatic] : []),
     ...r.candidates.map(
       (c) =>
         'Candidate ' +

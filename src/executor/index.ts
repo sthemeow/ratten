@@ -33,7 +33,7 @@ export interface Executor {
     receipt: Receipt,
     signal: AbortSignal,
   ): Promise<Receipt & { text: string; complete: boolean; truncated?: boolean; entries?: number }>
-  stop(handle: Launch): Promise<void>
+  stop(handle: Launch): Promise<void | import('./evidence.ts').Evidence>
 }
 export class Failure extends Error {
   unknown: boolean

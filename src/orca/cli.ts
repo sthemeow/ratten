@@ -148,6 +148,9 @@ export class Orca {
       blockedOn: w.blockedOn,
     })
   }
+  identity() {
+    return { session: this.session, agent: this.agent, turns: this.users }
+  }
   async read(r: Receipt) {
     const a = await this.call(['agent', 'read', address(this.session), '--limit', '100'])
     if (

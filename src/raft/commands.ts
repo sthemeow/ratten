@@ -6,7 +6,7 @@ export type Command =
   | Start
   | Resume
   | { op: 'cancel' | 'status' | 'report'; run: string }
-  | { op: 'export' | 'pick'; run: string; candidate: number; confirm?: string }
+  | { op: 'export' | 'pick'; run: string; candidate: number }
 const valid = (s: string) => uuid.safeParse(s).success
 // Parse one entire line. No trimming, multiline mode, Markdown unwrapping or fallback.
 export function parseCommand(m: Envelope, handle: string): Command | null {
@@ -31,15 +31,12 @@ export function parseCommand(m: Envelope, handle: string): Command | null {
   if (resume && valid(resume[1])) return { op: 'resume', plan: resume[1], expected: resume[2] }
   const read = /^(status|cancel|report) run=([a-f0-9-]+)$/.exec(line)
   if (read && valid(read[2])) return { op: read[1] as 'status' | 'cancel' | 'report', run: read[2] }
-  const select = /^(pick|export) run=([a-f0-9-]+) candidate=([1-8])(?: confirm=([0-9a-f-]+))?$/.exec(
-    line,
-  )
-  if (select && valid(select[2]) && (!select[4] || (select[1] === 'pick' && valid(select[4]))))
+  const select = /^(pick|export) run=([a-f0-9-]+) candidate=([1-8])$/.exec(line)
+  if (select && valid(select[2]))
     return {
       op: select[1] === 'pick' ? 'pick' : 'export',
       run: select[2],
       candidate: Number(select[3]),
-      confirm: select[4],
     }
   return null
 }

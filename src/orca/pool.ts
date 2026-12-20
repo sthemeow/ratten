@@ -78,7 +78,7 @@ export async function prepare(
   const capacity = Math.min(config.seats.length, Math.floor((available() - config.reserveMiB) / per))
   if (capacity < 1) throw Error('MEMORY_LOW')
   const info = {
-    profile: 'orca-' + versions.orca + '-' + sha(canonical({ config, versions, protocol: 2 })),
+    profile: 'orca-' + versions.orca + '-' + sha(canonical({ config, versions, protocol: 3 })),
     actors: config.actors,
     capacity,
   }

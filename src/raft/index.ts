@@ -181,20 +181,16 @@ export class Bridge {
         }
         if (!('candidate' in cmd)) return finish()
         const choice = s.candidates[cmd.candidate - 1]?.status
-        const manual = choice === 'model_unverified'
-        if (s.outcome !== 'complete' || (!manual && choice !== 'eligible')) return reject()
-        const label = 'Racer ' + r.id + ' candidate=' + cmd.candidate
-        if (manual) {
-          if (m.sender.type !== 'human' || !roomFor(this.config(), m)?.pickers.includes(m.sender.id))
-            return reject()
-          if (cmd.op === 'pick') {
-            if (!cmd.confirm) return reply(label + ' cross_model_requested_unverified confirm=' + m.id)
-            if (!db.warned(cmd.confirm, m, r.id, cmd.candidate)) return reject()
-          }
-        }
-        const bytes = engine.patch(r.id, cmd.candidate, manual)
         if (
-          (manual || r.owner) &&
+          s.outcome !== 'complete' ||
+          choice !== 'eligible' ||
+          (s.automatic && s.automatic !== cmd.candidate)
+        )
+          return reject()
+        const label = 'Racer ' + r.id + ' candidate=' + cmd.candidate
+        const bytes = engine.patch(r.id, cmd.candidate)
+        if (
+          (s.mode === 'orca' || r.owner) &&
           cmd.op === 'export' &&
           !db.picked(r.id, cmd.candidate, m.sender.id, sha(bytes))
         )
@@ -202,11 +198,9 @@ export class Bridge {
         if (cmd.op === 'pick') {
           if (m.sender.type !== 'human' || !roomFor(this.config(), m)?.pickers.includes(m.sender.id))
             return finish()
-          return db.pick(r.id, cmd.candidate, sha(bytes), m)
-            ? reply(label + (manual ? ' selected_unverified' : ' selected'))
-            : reject()
+          return db.pick(r.id, cmd.candidate, sha(bytes), m) ? reply(label + ' selected') : reject()
         }
-        return reply(label + (manual ? ' exported_unverified' : ' exported'), {
+        return reply(label + ' exported', {
           name: 'candidate.patch',
           bytes,
         })
@@ -304,26 +298,26 @@ export class Bridge {
       const s = engine.status(r.id)
       if (s.outcome === null) return !!progress
       if (!s.unconfirmed_stops) admission?.finish(r.id)
-      const manual = s.candidates
-        .filter((c) => c.status === 'model_unverified')
-        .map((c) => c.candidate)
-        .join('_')
+      let auto = ''
+      if (s.automatic && r.owner && valid()) {
+        try {
+          const digest = sha(engine.patch(r.id, s.automatic))
+          if (
+            this.journal.pick(r.id, s.automatic, digest, { sender: r.owner.sender, id: 'auto/' + r.id })
+          )
+            auto = ' auto_selected=' + s.automatic
+        } catch (error) {
+          if (isDatabaseError(error)) throw error
+          auto = ' selection_failed'
+        }
+      }
       this.journal.finish(
         'races',
         r.id,
         {
           m: r.m,
           race: r.id,
-          content:
-            'Racer ' +
-            r.id +
-            ' ' +
-            s.status +
-            ' eligible=' +
-            s.eligible +
-            (s.mode === 'orca'
-              ? ' cross_model_requested_unverified manual_candidates=' + (manual || 'none')
-              : ''),
+          content: 'Racer ' + r.id + ' ' + s.status + ' eligible=' + s.eligible + auto,
           file: report(engine, r.id),
         },
         r.owner && !sameRecipient(r.m, r.owner) ? r.owner : undefined,
