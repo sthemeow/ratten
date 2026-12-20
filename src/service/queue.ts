@@ -94,6 +94,15 @@ export class HostQueue {
       }
     })
   }
+  position(id: string) {
+    const row = this.db
+      .prepare(
+        `SELECT COUNT(*) AS n FROM jobs WHERE done=0 AND seat IS NULL AND ticket<=
+    (SELECT ticket FROM jobs WHERE id=? AND owner=? AND done=0 AND seat IS NULL)`,
+      )
+      .get(id, this.owner)!
+    return Number(row.n)
+  }
   occupied() {
     return this.db
       .prepare('SELECT id FROM jobs WHERE owner=? AND seat IS NOT NULL')

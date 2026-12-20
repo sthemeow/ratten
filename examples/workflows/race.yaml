@@ -14,3 +14,8 @@ suite: smoke
 formatRetries: 1
 limits: {jobs: 6, parallel: 2, stepMs: 15000, runMs: 90000}
 blockOn: major
+display:
+  name: 双路互审
+  purpose: 两份实现并行开发，交叉审核后逐一比较。
+  inputs: [title, objective, acceptance]
+  estimateUSD: 1

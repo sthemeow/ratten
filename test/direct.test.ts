@@ -4,8 +4,6 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { mkdirSync, writeFileSync, readFileSync, chmodSync, symlinkSync, cpSync } from 'node:fs'
 import { fixture } from './fixture.ts'
-import { Bridge } from '../src/raft/index.ts'
-import { FakeRaft } from '../src/raft/fake.ts'
 import { Engine } from '../src/engine/index.ts'
 import { FakeExecutor } from '../src/executor/fake.ts'
 import { yaml } from '../src/config/index.ts'
@@ -199,51 +197,22 @@ async function pair(
   t.after(() => engine.close())
   return { root, path, engine, source, config, pool, ops, errors }
 }
-test('real socket and full pilot lifecycle: quiescent snapshot, evidence gate, CLI model records and human pick', async (t) => {
-  const { root, path, engine, source, config, ops, errors } = await pair(t)
-  const identity = { self: randomUUID(), server: randomUUID(), handle: 'Racer' }
-  const raft = new FakeRaft(identity)
-  const id = randomUUID(),
-    sender = { id: randomUUID(), type: 'human' }
-  const policy = {
-    ...identity,
-    channelsEnabled: true,
-    rooms: [{ id, target: '#test', pickers: [sender.id], senders: [sender], repositories: ['demo'] }],
-    repositories: { demo: { repo: source, config } },
-  }
-  const bridge = new Bridge({ engine, raft, policy: () => policy, file: join(root, 'journal.db') })
-  t.after(() => bridge.close())
-  const task = randomUUID()
-  raft.files.set(task, readFileSync('examples/request.yaml'))
-  let seq = 0
-  async function send(content: string, attachments: string[] = []) {
-    raft.queue.push({
-      id: randomUUID(),
-      channel: id,
-      target: '#test',
-      sender,
-      content: '@Racer ' + content,
-      seq: ++seq,
-      attachments,
-      mentioned: true,
-      direct: true,
-      original: true,
-      timestamp: new Date().toISOString(),
-    })
-    await bridge.sync()
-    return raft.posts.at(-1)!.content
-  }
-  const rid = (await send('run v1 repo=demo', [task])).split(' ')[1]
+test('real socket and full pilot lifecycle: quiescent snapshot, evidence gate, CLI model records and export', async (t) => {
+  const { path, engine, source, config, ops, errors } = await pair(t)
+  const rid = engine.start({
+    key: randomUUID(),
+    principal: 'pilot',
+    repo: source,
+    config,
+    request: yaml(readFileSync('examples/request.yaml', 'utf8')),
+  })
+  await engine.run(rid)
   assert.deepEqual(errors, [])
   assert.equal(ops.size, 4)
   assert.equal(engine.status(rid).eligible, 2)
   assert.match(engine.report(rid), /actual=alpha source=message.model/)
   assert.match(engine.report(rid), /actual=beta source=turn_context.model/)
-  const choice = ' run=' + rid + ' candidate=1'
-  assert.equal(await send('export' + choice), 'Racer rejected')
-  assert.match(await send('pick' + choice), / selected$/)
-  assert.match(await send('export' + choice), / exported$/)
-  assert.match(Buffer.from(raft.uploads.at(-1)!.file.bytes).toString(), /answer.txt/)
+  assert.match(engine.patch(rid, 1).toString(), /answer.txt/)
   const evil = await connect(path, uid)
   await assert.rejects(evil.rpc({ op: 'shell', args: ['untrusted'] }))
   evil.close()
@@ -386,80 +355,6 @@ test('unconfirmed stop never frees capacity on the arena or the controller', asy
   setTimeout(() => ac.abort(), 50)
   await assert.rejects(other, /abort/i)
 })
-
-for (const selection of ['manual', 'auto'])
-  test('private agent owner has exclusive export in ' + selection + ' mode', async (t) => {
-    const { engine, source, config, root } = await pair(t)
-    const identity = { self: randomUUID(), server: randomUUID(), handle: 'Racer' }
-    const raft = new FakeRaft(identity)
-    const wf = join(config, 'workflows/solo.yaml')
-    writeFileSync(wf, readFileSync(wf, 'utf8') + '\nselection: ' + selection + '\n')
-    const human = randomUUID()
-    const dm = (target: string, id: string, type = 'human') => ({
-      id: randomUUID(),
-      target: 'dm:@' + target,
-      senders: [{ type, id }],
-      pickers: [type === 'agent' ? human : id],
-      repositories: ['demo'],
-    })
-    const agent = dm('Helper', randomUUID(), 'agent'),
-      owner = dm('Owner', human),
-      other = dm('Other', randomUUID())
-    const policy = {
-      ...identity,
-      rooms: [agent, owner, other],
-      repositories: { demo: { repo: source, config } },
-    }
-    const bridge = new Bridge({ engine, raft, policy: () => policy, file: join(root, 'pilot-dm.db') })
-    t.after(() => bridge.close())
-    let seq = 0
-    async function send(peer: typeof agent, content: string, file?: string) {
-      raft.queue.push({
-        id: randomUUID(),
-        sender: peer.senders[0],
-        channel: peer.id,
-        target: peer.target,
-        seq: ++seq,
-        timestamp: new Date().toISOString(),
-        original: true,
-        direct: true,
-        mentioned: false,
-        content,
-        attachments: file ? [file] : [],
-      })
-      const n = raft.posts.length
-      await bridge.sync()
-      return raft.posts.slice(n)
-    }
-    const task = randomUUID()
-    raft.files.set(
-      task,
-      Buffer.from(readFileSync('examples/request.yaml', 'utf8').replace('race', 'solo')),
-    )
-    const [plan] = await send(agent, 'plan v1 repo=demo', task)
-    const [accepted, a, b] = await send(agent, plan.content.replace('Racer ', 'run v1 '))
-    assert.equal(a.channel, agent.id)
-    assert.equal(b.channel, owner.id)
-    assert.match(b.content, /eligible=1/)
-    assert.equal(b.content.includes('auto_selected=1'), selection === 'auto')
-    assert.match(Buffer.from(raft.files.get(b.attachment!)!).toString(), /source=turn_context.model/)
-    const choice = ' run=' + accepted.content.split(' ')[1] + ' candidate=1'
-    for (const outsider of [agent, other]) {
-      assert.deepEqual(await send(outsider, 'pick' + choice), [])
-      assert.deepEqual(await send(outsider, 'export' + choice), [])
-    }
-    assert.deepEqual(await send(owner, 'pick' + choice + ' confirm=' + randomUUID()), [])
-    if (selection === 'manual') {
-      assert.equal((await send(owner, 'export' + choice))[0].content, 'Racer rejected')
-      assert.match((await send(owner, 'pick' + choice))[0].content, / selected$/)
-    }
-    assert.deepEqual(await send(agent, 'export' + choice), [])
-    const [exported] = await send(owner, 'export' + choice)
-    assert.equal(exported.channel, owner.id)
-    assert.match(exported.content, / exported$/)
-    assert.equal(raft.uploads.filter((u) => u.file.name === 'candidate.patch').length, 1)
-    assert.equal(raft.uploads.at(-1)?.channel, owner.id)
-  })
 
 test('a missing, unrelated, changed or mismatched model excludes the lane without losing stop confirmation', async (t) => {
   let fault = ''

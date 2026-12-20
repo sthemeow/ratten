@@ -62,6 +62,9 @@ export function summary(run: Run) {
       candidate: i + 1,
       status: reason === 'protected_path' ? 'manual_review' : status,
       reason: safe.has(reason) ? reason : 'internal',
+      issues: rows
+        .filter((r) => r.id.includes('.review.'))
+        .reduce((sum, r) => sum + (r.result.issues ?? 0), 0),
       tests: rows.filter((r) => r.id.endsWith('.test') && r.status === 'ok').length,
       reviews: rows.filter((r) => r.id.includes('.review.') && r.status === 'ok').length,
     }
@@ -70,13 +73,6 @@ export function summary(run: Run) {
     run.plan.workflow.selection === 'auto' && run.status === 'complete'
       ? candidates
           .filter((c) => c.status === 'eligible')
-          .map((c) => {
-            const lane = run.plan.matrix[c.candidate - 1].lane
-            const issues = run.rows
-              .filter((r) => r.id.startsWith(lane + '.review.'))
-              .reduce((sum, r) => sum + (r.result.issues ?? 0), 0)
-            return { candidate: c.candidate, issues }
-          })
           .sort((a, b) => a.issues - b.issues || a.candidate - b.candidate)[0]?.candidate
       : undefined
   return {
@@ -127,7 +123,7 @@ export function render(run: Run) {
             }),
         ]
       : []),
-    (r.mode === 'direct' ? 'Orcaft pilot ' : 'Racer R0 (simulated) ') +
+    (r.mode === 'direct' ? 'Racer pilot ' : 'Racer (simulated) ') +
       r.run_id +
       ' ' +
       r.status +
@@ -149,7 +145,9 @@ export function render(run: Run) {
         ' tests=' +
         c.tests +
         ' reviews=' +
-        c.reviews,
+        c.reviews +
+        ' issues=' +
+        c.issues,
     ),
   ].join('\n')
 }

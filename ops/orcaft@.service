@@ -1,5 +1,5 @@
 [Unit]
-Description=Orcaft Raft member %i
+Description=Racer Raft App %i
 StartLimitIntervalSec=180
 StartLimitBurst=5
 

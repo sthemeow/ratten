@@ -1,8 +1,8 @@
-import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync, statSync } from 'node:fs'
+import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, normalize } from 'node:path'
 import { z } from 'zod'
 import { yaml } from '../config/index.ts'
-import { policySchema } from '../raft/port.ts'
+import { sha } from '../plan/index.ts'
 
 const path = z.string().refine((v) => isAbsolute(v) && normalize(v) === v && !v.includes('\0'))
 const origin = z.string().refine((v) => {
@@ -13,11 +13,36 @@ const origin = z.string().refine((v) => {
     return false
   }
 })
+const id = z.uuid()
+const key = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
+const pipeline = z.strictObject({
+  repo: path,
+  config: path,
+  workflow: key,
+  base: z.string().default('HEAD'),
+  protectedPaths: z
+    .array(
+      z
+        .string()
+        .regex(/^[a-zA-Z0-9_./-]+$/)
+        .refine((x) => x.split('/').every((v) => v && v !== '.' && v !== '..')),
+    )
+    .default([]),
+  owners: z.array(id).nonempty(),
+  agents: z.array(id).default([]),
+})
 const config = z.strictObject({
+  agentHandoff: z.enum(['legacy', 'v1']).default('legacy'),
   version: z.literal(1),
   origin,
-  policyFile: path,
-  identity: z.union([z.strictObject({ profileDir: path }), z.strictObject({ credentialFile: path })]),
+  issuer: origin,
+  server: id,
+  clientId: z.string().regex(/^[a-zA-Z0-9._-]{1,150}$/),
+  secretFile: path,
+  port: z.int().min(1024).max(65535),
+  eventServerSlug: key.optional(),
+  agents: z.record(id, id).default({}),
+  pipelines: z.record(key, pipeline),
   executor: z.union([
     z.strictObject({ mode: z.literal('simulation') }),
     z.strictObject({
@@ -31,61 +56,29 @@ const host = z.strictObject({
   runs: z.int().min(1).max(256),
   sessions: z.int().min(1).max(256),
 })
-function load(file: string) {
-  const st = statSync(file)
-  if (!st.isFile() || st.size > 262144 || st.mode & 0o022 || ![0, process.getuid!()].includes(st.uid))
-    throw Error('BAD_CONFIG')
-  return yaml(readFileSync(file, 'utf8'))
-}
+
 export function settings(file: string, home: string) {
-  const cfg = config.parse(load(file))
-  const limits = host.parse(load(join(home, '.config/orcaft/host.yaml')))
-  const parsePolicy = () => {
-    const p = policySchema.parse(load(cfg.policyFile))
-    for (const r of Object.values(p.repositories)) {
-      path.parse(r.repo)
-      path.parse(r.config)
-    }
-    return p
-  }
-  const who = parsePolicy()
-  const policy = () => {
-    const p = parsePolicy()
-    if (p.server !== who.server || p.self !== who.self || p.handle !== who.handle)
-      throw Error('IDENTITY')
-    return p
-  }
-  const owner = who.server + '-' + who.self
+  const cfg = config.parse(privateConfig(file))
+  if (cfg.agentHandoff === 'v1' && cfg.eventServerSlug) throw Error('BAD_CONFIG')
+  const limits = host.parse(privateConfig(join(home, '.config/orcaft/host.yaml')))
+  const owner = sha(JSON.stringify([cfg.issuer, cfg.server, cfg.clientId]))
   const root = join(home, '.local/state/orcaft')
-  return { cfg, limits, owner, root, state: join(root, owner), policy, who }
+  const list = Object.values(cfg.pipelines)
+  if (!list.length || list.some((p) => p.agents.some((a) => !p.owners.includes(cfg.agents[a]))))
+    throw Error('BAD_CONFIG')
+  return { cfg, limits, root, owner, state: join(root, owner) }
 }
 export type Settings = ReturnType<typeof settings>
-
-// Never look up the ambient CLI login or let an unverified profile choose
-// the destination of its own credential. Read through the checked descriptor.
-export function credential({ cfg, who }: Settings) {
-  const spec = cfg.identity
-  const file = 'profileDir' in spec ? join(spec.profileDir, 'credential.json') : spec.credentialFile
+export type Config = Settings['cfg']
+export function credential({ cfg }: Settings) {
   try {
-    const raw = readPrivateFile(file, 65536)
-    let value: unknown
-    if ('profileDir' in spec) {
-      const data = JSON.parse(raw)
-      if (
-        data.agentId !== who.self ||
-        data.serverUrl !== cfg.origin ||
-        (data.serverId != null && data.serverId !== who.server)
-      )
-        throw Error()
-      value = data.apiKey
-    } else value = raw.replace(/\r?\n$/, '')
-    if (typeof value !== 'string' || !/^[!-~]{1,8192}$/.test(value)) throw Error()
-    return value
+    const token = readPrivateFile(cfg.secretFile, 8192).replace(/\r?\n$/, '')
+    if (!/^[!-~]+$/.test(token)) throw Error()
+    return token
   } catch {
     throw Error('INVALID_CREDENTIAL')
   }
 }
-
 function readPrivateFile(file: string, maxBytes: number) {
   if (realpathSync(file) !== file) throw Error()
   const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)

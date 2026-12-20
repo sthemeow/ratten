@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <title>Racer · 编码任务</title>
+    <link rel="stylesheet" href="/app.css" />
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <header>
+      <div class="wrap">
+        <strong
+          ><svg viewBox="0 0 38 30" width="38" height="30" aria-hidden="true">
+            <path fill="#cdf581" d="M11 2h22l-4 7H7zm-5 10h20l-4 7H2zm10 10h18l-4 7H12z" /></svg
+          >Racer</strong
+        ><span id="mode"></span><button id="logout" hidden>退出</button>
+      </div>
+    </header>
+    <main class="wrap">
+      <section id="login" hidden>
+        <small>RACER / WORKSPACE</small>
+        <h1>编码任务</h1>
+        <p>在同一份代码上比较多个方案，检查测试和交叉审核结果，再导出选定的补丁。</p>
+        <a href="/login">使用 Raft 登录 →</a>
+      </section>
+      <p role="alert" hidden id="error"></p>
+      <div id="workspace" hidden>
+        <div class="bar">
+          <h1>任务工作台</h1>
+          <button id="create" class="primary">＋ 新建任务</button>
+        </div>
+        <div class="grid">
+          <aside>
+            <h2>最近任务</h2>
+            <div id="runs"></div>
+          </aside>
+          <section id="new">
+            <small>01 / PIPELINE</small>
+            <h2>选择工作流</h2>
+            <div id="pipelines"></div>
+            <form id="task">
+              <small>02 / BRIEF</small>
+              <h2>填写任务</h2>
+              <label
+                >标题<input required name="title" maxlength="180" placeholder="例：修复空列表的计数"
+              /></label>
+              <label
+                >目标<textarea
+                  required
+                  name="objective"
+                  rows="3"
+                  maxlength="16000"
+                  placeholder="描述当前行为和期望结果"
+                ></textarea>
+              </label>
+              <label
+                >验收条件<span>每行一条</span
+                ><textarea
+                  rows="3"
+                  required
+                  name="acceptance"
+                  placeholder="例：空列表应返回 0"
+                ></textarea>
+              </label>
+              <button class="primary">预览计划 →</button>
+            </form>
+            <div id="preview" hidden></div>
+          </section>
+          <section id="result" hidden aria-live="polite"></section>
+        </div>
+      </div>
+    </main>
+  </body>
+</html>
