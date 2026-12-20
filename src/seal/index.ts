@@ -1,0 +1,193 @@
+import { execFileSync } from 'node:child_process'
+import {
+  chmodSync,
+  existsSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import { join, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { sha } from '../plan/index.ts'
+
+export type Snapshot = { base: string; head: string; tree: string; patch: string }
+export function git(dir: string, args: string[], input?: Buffer | string, index?: string) {
+  return execFileSync('git', ['-c', 'core.hooksPath=/dev/null', '-c', 'core.autocrlf=false', ...args], {
+    cwd: dir,
+    input,
+    maxBuffer: 32 * 1024 * 1024,
+    timeout: 10000,
+    stdio: ['pipe', 'pipe', 'pipe'],
+    env: {
+      PATH: process.env.PATH,
+      LC_ALL: 'C',
+      GIT_CONFIG_NOSYSTEM: '1',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_ALLOW_PROTOCOL: 'file',
+      GIT_NO_REPLACE_OBJECTS: '1',
+      GIT_TERMINAL_PROMPT: '0',
+      GIT_AUTHOR_NAME: 'Racer',
+      GIT_COMMITTER_NAME: 'Racer',
+      GIT_AUTHOR_EMAIL: 'fixture@example.invalid',
+      GIT_COMMITTER_EMAIL: 'fixture@example.invalid',
+      GIT_AUTHOR_DATE: '2000-01-01T00:00:00Z',
+      GIT_COMMITTER_DATE: '2000-01-01T00:00:00Z',
+      ...(index ? { GIT_INDEX_FILE: index } : {}),
+    },
+  })
+}
+export function resolveBase(repo: string, ref: string) {
+  return git(repo, ['rev-parse', '--verify', '--end-of-options', ref + '^{commit}'])
+    .toString()
+    .trim()
+}
+function walk(dir: string, visit: (path: string, rel: string) => void, rel = '') {
+  for (const name of readdirSync(join(dir, rel))) {
+    if (!rel && name === '.git') continue
+    const key = join(rel, name),
+      full = join(dir, key)
+    if (/^\.git$|^\.env($|\.)|^node_modules$|^\.racer$/i.test(name) || /[\x00-\x1f\\]/.test(name))
+      throw Error('UNSUPPORTED_PATH')
+    const st = lstatSync(full)
+    if (st.isDirectory()) walk(dir, visit, key)
+    else if (st.isFile() && st.nlink === 1) visit(full, key)
+    else throw Error('UNSUPPORTED_ENTRY')
+  }
+}
+export function readOnly(dir: string) {
+  for (const name of readdirSync(dir)) {
+    const file = join(dir, name)
+    const st = lstatSync(file)
+    if (st.isDirectory()) readOnly(file)
+    else if (st.isFile()) chmodSync(file, st.mode & 0o111 ? 0o555 : 0o444)
+    else throw Error('UNSUPPORTED_ENTRY')
+  }
+  chmodSync(dir, 0o555)
+}
+export function removeCopy(dir: string) {
+  if (!existsSync(dir)) return
+  function unlock(path: string) {
+    if (!lstatSync(path).isDirectory()) return
+    chmodSync(path, 0o700)
+    for (const f of readdirSync(path)) unlock(join(path, f))
+  }
+  unlock(dir)
+  rmSync(dir, { recursive: true, force: true })
+}
+
+// Only the controller calls git in the vault. No checkout reads the writer's .git,
+// index, hooks or ignore rules. Local trusted fixture repositories only.
+export class Vault {
+  root: string
+  repo: string
+  base: string
+  constructor(root: string, base: string) {
+    this.root = resolve(root)
+    this.repo = join(this.root, 'vault')
+    this.base = base
+  }
+  init(source: string) {
+    mkdirSync(this.root, { recursive: true, mode: 0o700 })
+    if (!existsSync(this.repo)) {
+      git(this.root, ['clone', '--no-local', '--no-checkout', '--', resolve(source), this.repo])
+      git(this.repo, ['checkout', '--detach', this.base])
+      git(this.repo, ['remote', 'remove', 'origin'])
+    }
+    if (resolveBase(this.repo, 'HEAD') !== this.base) throw Error('BASE_MISMATCH')
+    const entries = git(this.repo, ['ls-tree', '-r', this.base]).toString()
+    if (/^(120000|160000) /m.test(entries)) throw Error('UNSUPPORTED_ENTRY')
+  }
+  writer(lane: string) {
+    if (!/^[A-Za-z][a-zA-Z0-9_-]*$/.test(lane)) throw Error('INVALID_LANE')
+    return join(this.root, 'writer-' + lane)
+  }
+  checkout(lane: string) {
+    const dest = this.writer(lane)
+    git(this.root, ['clone', '--no-local', '--no-checkout', '--', this.repo, dest])
+    git(dest, ['checkout', '--detach', this.base])
+    git(dest, ['remote', 'remove', 'origin'])
+    return dest
+  }
+  private indexed<T>(work: (idx: string) => T) {
+    const idx = join(this.root, randomUUID() + '.index')
+    try {
+      return work(idx)
+    } finally {
+      rmSync(idx, { force: true })
+      rmSync(idx + '.lock', { force: true })
+    }
+  }
+  tree(dir: string) {
+    if (!lstatSync(dir).isDirectory()) throw Error('INVALID_ROOT')
+    return this.indexed((idx) => {
+      git(this.repo, ['read-tree', '--empty'], undefined, idx)
+      const records: string[] = []
+      let total = 0
+      walk(dir, (path, rel) => {
+        const st = lstatSync(path)
+        total += st.size
+        if (total > 16 * 1024 * 1024 || records.length >= 2000) throw Error('FIXTURE_LIMIT')
+        const blob = git(this.repo, ['hash-object', '-w', '--stdin'], readFileSync(path))
+          .toString()
+          .trim()
+        records.push((st.mode & 0o111 ? '100755' : '100644') + ' ' + blob + '\t' + rel + '\0')
+      })
+      git(this.repo, ['update-index', '-z', '--index-info'], records.join(''), idx)
+      return git(this.repo, ['write-tree'], undefined, idx).toString().trim()
+    })
+  }
+  seal(lane: string): Snapshot {
+    const tree = this.tree(this.writer(lane))
+    const base = this.base
+    const bytes = git(this.repo, ['diff', '--binary', '--full-index', '--no-renames', base, tree, '--'])
+    if (!bytes.length) throw Error('EMPTY_CHANGE')
+    const head = git(this.repo, ['commit-tree', tree, '-p', base, '-m', 'Anonymous candidate'])
+      .toString()
+      .trim()
+    const patch = sha(bytes)
+    git(this.repo, ['update-ref', 'refs/racer/' + head, head])
+    writeFileSync(join(this.root, patch + '.patch'), bytes, { mode: 0o600 })
+    const snapshot = { base, tree, head, patch }
+    this.check(snapshot)
+    return snapshot
+  }
+  private materialize(s: Snapshot, dest?: string) {
+    if (
+      !/^[0-9a-f]{64}$/.test(s.patch) ||
+      !/^([0-9a-f]{40}|[0-9a-f]{64})$/.test(s.head) ||
+      s.base !== this.base
+    )
+      throw Error('INVALID_SNAPSHOT')
+    const info = git(this.repo, ['show', '-s', '--format=%P %T', s.head]).toString().trim()
+    if (info !== s.base + ' ' + s.tree) throw Error('TREE_MISMATCH')
+    const bytes = readFileSync(join(this.root, s.patch + '.patch'))
+    if (sha(bytes) !== s.patch) throw Error('PATCH_CHANGED')
+    this.indexed((idx) => {
+      git(this.repo, ['read-tree', s.base], undefined, idx)
+      git(this.repo, ['apply', '--cached', '--binary', '--whitespace=nowarn', '-'], bytes, idx)
+      if (git(this.repo, ['write-tree'], undefined, idx).toString().trim() !== s.tree)
+        throw Error('TREE_MISMATCH')
+      if (dest) git(this.repo, ['checkout-index', '--all', '--prefix=' + dest + '/'], undefined, idx)
+    })
+    return bytes
+  }
+  check(s: Snapshot) {
+    return this.materialize(s)
+  }
+  copy(s: Snapshot, readOnlyMode = false) {
+    const dir = mkdtempSync(join(this.root, 'copy-'))
+    try {
+      this.materialize(s, dir)
+      if (this.tree(dir) !== s.tree) throw Error('TREE_MISMATCH')
+      if (readOnlyMode) readOnly(dir)
+      return dir
+    } catch (e) {
+      removeCopy(dir)
+      throw e
+    }
+  }
+}
