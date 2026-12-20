@@ -186,7 +186,7 @@ export class Orca {
       throw new MissingFinal(entries.length, truncated)
     const visible = users.at(-1)
     if (
-      (!truncated && users.length !== this.users) ||
+      (!a.limited && users.length !== this.users) ||
       users.length > this.users ||
       (visible && !visible.shortened && visible.text !== this.prompt)
     )

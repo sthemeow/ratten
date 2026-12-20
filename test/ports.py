@@ -18,6 +18,12 @@ if len(sys.argv) > 1:
         print(json.dumps(dict(type='orca_server_ready', schemaVersion=1, runtimeId=sys.argv[1],
                               pairing=dict(available=False, reason='disabled_by_operator'),
                               boundEndpoint='ws://%s:%s' % sock.getsockname())), flush=True)
+        # A stalled reader would block here before responding to the probe.
+        sys.stdout.buffer.write(b'x' * (4 * 1024 * 1024))
+        sys.stdout.buffer.flush()
+        sock.settimeout(5)
+        with sock.accept()[0] as conn:
+            conn.sendall(b'Y')
         sys.stdin.read()
 else:
     with contextlib.ExitStack() as stack:
@@ -28,5 +34,5 @@ else:
         assert [name for _, name in results] == ['first', 'second']
         assert results[0][0] != results[1][0]
         for port, _ in results:
-            with socket.create_connection(('127.0.0.1', port), timeout=2):
-                pass
+            with socket.create_connection(('127.0.0.1', port), timeout=2) as conn:
+                assert conn.recv(1) == b'Y'

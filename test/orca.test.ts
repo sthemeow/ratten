@@ -458,3 +458,28 @@ test('unconfirmed stop never frees capacity on the arena or the controller', asy
   setTimeout(() => ac.abort(), 50)
   await assert.rejects(other, /abort/i)
 })
+
+test('shortened tool output cannot excuse a missing user turn in a full window', async () => {
+  for (const [limited, hasUser] of [
+    [false, false],
+    [false, true],
+    [true, false],
+  ] as const) {
+    const { cli } = transcript('claude', (key, r) => {
+      if (key !== 'agent read') return
+      r.limited = limited
+      r.entries = [
+        ...(hasUser ? [{ kind: 'message', role: 'user', text: 'brief' }] : []),
+        { kind: 'tool', name: 'tool', shortened: true },
+        { kind: 'message', role: 'assistant', text: 'done' },
+      ]
+    })
+    await cli.check('claude', ['alpha'])
+    await cli.launch(alpha)
+    const receipt = await cli.send('brief')
+    await cli.wait(receipt)
+    assert.equal(validateWait(receipt, await cli.wait(receipt)), true)
+    if (!limited && !hasUser) await assert.rejects(cli.read(receipt), /STALE_TRANSCRIPT/)
+    else assert.equal((await cli.read(receipt)).truncated, true)
+  }
+})

@@ -1,10 +1,11 @@
 """Runs only as the lifetime process of one bubblewrap PID namespace."""
 import json
-import re
 import os
+import re
 import select
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
 
@@ -36,6 +37,15 @@ def serve_args():
             '--pairing-address', '127.0.0.1', '--refuse-public', '--no-pairing', '--json']
 
 
+def discard_output(fd):
+    # Drain bounded chunks, including unterminated lines, without retaining any logs.
+    try:
+        while os.read(fd, 65536):
+            pass
+    finally:
+        os.close(fd)
+
+
 def ready(stream):
     # v1.4.316 emits one readiness record. Do not log the raw server output.
     buf = bytearray()
@@ -57,6 +67,13 @@ def ready(stream):
         if (data.get('type') == 'orca_server_ready' and data.get('schemaVersion') == 1
                 and endpoint and int(endpoint[1]) <= 65535 and data.get('runtimeId')
                 and pairing.get('available') is False and pairing.get('reason') == 'disabled_by_operator'):
+            # Own a duplicate so closing Popen.stdout cannot race a reused descriptor.
+            fd = os.dup(stream.fileno())
+            try:
+                threading.Thread(target=discard_output, args=(fd,), daemon=True).start()
+            except RuntimeError:
+                os.close(fd)
+                raise
             return int(endpoint[1]), data['runtimeId']
         break
     raise RuntimeError('BAD_READINESS')

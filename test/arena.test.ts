@@ -9,8 +9,11 @@ import { fixture } from './fixture.ts'
 import { collectFiles, pack } from '../src/orca/files.ts'
 import { supervise } from '../src/orca/sandbox.ts'
 
-test('two seat servers bind concurrently and report distinct loopback ports via Orca readiness', () => {
-  execFileSync('/usr/bin/python3', ['-I', '-S', '-B', 'test/ports.py'], { timeout: 10000 })
+test('both seats report distinct loopback ports and drain 4 MiB each after readiness', () => {
+  const output = execFileSync('/usr/bin/python3', ['-I', '-S', '-B', 'test/ports.py'], {
+    timeout: 10000,
+  })
+  assert.equal(output.length, 0)
 })
 
 test('collect only tracked files and Git-visible additions without trusting worktree metadata', (t) => {
