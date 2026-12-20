@@ -310,3 +310,69 @@ test('same key, altered task, cross-room query and cancellation at replay bounda
   assert.ok(raft.posts.every((p) => p.channel !== alt.channel))
   assert.match(raft.posts.at(-1)!.content, /cancelled/)
 })
+test('cancel is consumed between batches even when a run is already executing', async (t) => {
+  const { engine, send, user, run, bridge, executor, raft } = setup(t)
+  const tick = engine.tick.bind(engine)
+  let ticks = 0
+  let next: Promise<void> | undefined
+  engine.tick = async (rid) => {
+    const n = await tick(rid)
+    if (++ticks === 1) {
+      send('cancel run=' + rid, user)
+      next = bridge.sync()
+    }
+    return n
+  }
+  run()
+  await bridge.sync()
+  await next
+  assert.equal(executor.calls.length, 0)
+  assert.match(raft.posts.at(-1)!.content, /cancelled/)
+})
+test('preview cannot move between approved threads, run after expiry, or use a changed baseline', async (t) => {
+  const { agent, task, raft, send, bridge, policy, query, expire, engine } = setup(t)
+  const other = { channel: id(), target: '#arena:87654321' }
+  policy.rooms.push({ ...policy.rooms[0], target: other.target, id: other.channel })
+  send('plan v1 repo=demo', agent, [task])
+  await bridge.sync()
+  const cmd = raft.posts[0].content.replace('Racer ', 'run v1 ')
+  send(cmd, agent, [], other)
+  await bridge.sync()
+  const { git } = await import('../src/seal/index.ts')
+  git(policy.repositories.demo.repo, ['commit', '-qm', 'change', '--allow-empty'])
+  send(cmd, agent)
+  await bridge.sync()
+  send('plan v1 repo=demo', agent, [task])
+  await bridge.sync()
+  expire()
+  send(raft.posts.at(-1)!.content.replace('Racer ', 'run v1 '), agent)
+  await bridge.sync()
+  assert.equal(query('SELECT id FROM races').length, 0)
+  assert.equal(raft.posts.filter((p) => p.content === 'Racer rejected').length, 3)
+  assert.throws(() => engine.status(id()))
+})
+test('revoked access denies a pending replay and all later same-room reads', async (t) => {
+  const { run, bridge, restart, raft, policy, runId, send, picker } = setup(t)
+  run()
+  raft.lostResponse = true
+  await assert.rejects(bridge.sync(), /LOST/)
+  const rid = runId()
+  policy.rooms[0].senders = [picker]
+  send('status run=' + rid, picker)
+  await restart().sync()
+  assert.equal(raft.posts.length, 1)
+  assert.equal(raft.uploads.length, 0)
+})
+test('fail closed on wrong identity or immediate acknowledgements', async (t) => {
+  const { bridge, raft, run, query } = setup(t)
+  run()
+  const who = raft.who
+  raft.who = { ...who, self: id() }
+  await assert.rejects(bridge.sync(), /IDENTITY/)
+  assert.equal(raft.pages.length, 0)
+  raft.who = who
+  const check = raft.check.bind(raft)
+  raft.check = async (since) => ({ ...(await check(since)), ack: 'immediate' })
+  await assert.rejects(bridge.sync(), /CURSOR_REQUIRED/)
+  assert.equal(query('SELECT id FROM commands').length, 0)
+})

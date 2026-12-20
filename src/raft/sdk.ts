@@ -31,7 +31,7 @@ export function fromSdk(m: RaftMessage) {
       ([k, v]) =>
         v != null &&
         v !== false &&
-        /^(forward|quoted?|reply_to|replyTo|delegated|posted_by|voiceCall|external_|third_party|message_card|action_card|message_ui|system_parts|edited|deleted|body_cut|task_conversation|sender_origin|senderOrigin|model_output|is_forward)/i.test(
+        /^(forward|quoted?|reply_to|replyTo|delegated|posted_by|voiceCall|external_|third_party|message_card|action_card|message_ui|system_parts|edited|deleted|body_cut|task_conversation|sender_origin|senderOrigin|model_output|is_forward|non_member_mention|non_conversation_notice)/i.test(
           k,
         ),
     )
@@ -99,7 +99,23 @@ export class SdkRaft implements RaftPort {
   }
   async upload(to: Address, file: File) {
     if (!(await this.writable(to))) throw Error('REVOKED')
-    const r = await this.agent.attachments.upload({
+    // The SDK resolves a human-readable target a second time internally.
+    // Check that resolution too, before it may send any file bytes.
+    const uploadAgent = createRaftAgent({
+      ...this.options,
+      fetch: async (input, init) => {
+        const response = await (this.options.fetch ?? fetch)(input, init)
+        if (
+          String(input) === this.options.serverUrl + '/internal/agent-api/resolve-channel' &&
+          response.ok
+        ) {
+          const data = (await response.clone().json()) as { channelId?: string }
+          if (data.channelId !== to.channel) throw Error('REBOUND_TARGET')
+        }
+        return response
+      },
+    })
+    const r = await uploadAgent.attachments.upload({
       target: to.target,
       filename: file.name,
       bytes: file.bytes,

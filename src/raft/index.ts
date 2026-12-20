@@ -32,6 +32,7 @@ export class Bridge {
   private journal: Journal
   private chain = Promise.resolve()
   private identity
+  private dirty = false
   constructor(options: Options) {
     this.options = options
     const { server, self, handle } = policySchema.parse(options.policy())
@@ -247,7 +248,17 @@ export class Bridge {
       if (active()) await raft.presence('working')
       for (const incoming of this.journal.pending('commands')) await this.process(incoming)
       await this.flush()
-      while (await this.advance()) await this.flush()
+      while (await this.advance()) {
+        await this.flush()
+        // A new hint may arrive while one batch is in flight. Check the
+        // durable inbox before issuing the next batch (especially cancel).
+        if (this.dirty) {
+          this.dirty = false
+          await this.receive()
+          for (const incoming of this.journal.pending('commands')) await this.process(incoming)
+          await this.flush()
+        }
+      }
       await this.flush()
       await raft.presence(active() ? 'working' : 'online')
     } catch (e) {
@@ -256,15 +267,50 @@ export class Bridge {
     }
   }
   sync() {
-    const next = this.chain.then(() => this.drain())
+    this.dirty = true
+    const next = this.chain.then(() => {
+      this.dirty = false
+      return this.drain()
+    })
     this.chain = next.catch(() => {})
     return next
   }
   async serve(signal: AbortSignal) {
-    await this.sync()
-    for await (const _hint of this.options.raft.wakes(signal)) {
-      if (signal.aborted) break
-      await this.sync()
+    if (signal.aborted) return
+    // Coalesce duplicate wakes while leaving a trailing pull. The periodic
+    // pull covers a late inbox row, a lost wake, or an outstanding lease.
+    let active: Promise<void> | undefined
+    let trailing = false
+    const wake = () => {
+      if (signal.aborted) return
+      if (active) {
+        this.dirty = true
+        trailing = true
+        return
+      }
+      active = this.sync()
+        .catch(() => {
+          /* error status reported, retry on next pull */
+        })
+        .finally(() => {
+          active = undefined
+          if (trailing) {
+            trailing = false
+            wake()
+          }
+        })
+    }
+    await this.authenticate()
+    const timer = setInterval(wake, 30000)
+    try {
+      wake()
+      for await (const _hint of this.options.raft.wakes(signal)) {
+        if (signal.aborted) break
+        wake()
+      }
+    } finally {
+      clearInterval(timer)
+      while (active) await active
     }
   }
 }

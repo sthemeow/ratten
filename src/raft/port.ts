@@ -44,7 +44,7 @@ export const policySchema = z
 export type Policy = z.infer<typeof policySchema>
 export type Address = { channel: string; target: string }
 export type Identity = { server: string; self: string; handle: string }
-export const envelope = z.object({
+export const envelope = z.strictObject({
   id: uuid,
   channel: uuid,
   target,
