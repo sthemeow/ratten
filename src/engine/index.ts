@@ -78,20 +78,35 @@ export class Engine {
     }
     return this.store.start(input.principal, input.key, binding, () => {
       const built = preview(input)
-      if (input.expected && built.plan_sha256 !== input.expected) throw Error('PLAN_CHANGED')
+      if (input.expected !== undefined && built.plan_sha256 !== input.expected)
+        throw Error('PLAN_CHANGED')
       return built
     })
   }
+  private checked(id: string) {
+    const run = this.store.get(id)
+    for (const { lane } of run.plan.matrix) {
+      const report = run.rows.find((r) => r.id === lane + '.report')!
+      if (report.status !== 'ok') continue
+      try {
+        eligible(run, lane, this.vault(run))
+      } catch {
+        report.status = 'failed'
+        report.result = { code: 'snapshot_invalid' }
+      }
+    }
+    return run
+  }
   status(id: string) {
-    return summary(this.store.get(id))
+    return summary(this.checked(id))
   }
   report(id: string) {
-    return render(this.store.get(id))
+    return render(this.checked(id))
   }
   cancel(id: string) {
-    const run = this.store.cancel(id)
+    this.store.cancel(id)
     for (const controller of this.controllers.get(id) ?? []) controller.abort()
-    return summary(run)
+    return this.status(id)
   }
   export(id: string, candidate: number, path: string) {
     const run = this.store.get(id)
@@ -111,7 +126,6 @@ export class Engine {
     const run = this.store.get(id)
     if (run.status !== 'running') return 0
     const vault = this.vault(run)
-    vault.init(run.plan.repo)
     for (let i = 0; i < run.plan.workflow.limits.parallel; i++) {
       const job = this.store.claim(id)
       if (!job) break
@@ -139,6 +153,7 @@ export class Engine {
       let result: Result = { code: 'ok' }
       switch (step.kind) {
         case 'write':
+          vault.init(run.plan.repo)
           await this.session(job, vault.checkout(step.lane), c.signal)
           break
         case 'seal':

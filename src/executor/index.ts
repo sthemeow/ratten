@@ -3,6 +3,7 @@ export type Launch = { kind: 'structured' | 'terminal'; session: string; model: 
 export type Receipt = { session: string; request: string }
 export type Wait = Receipt & {
   status: 'done' | 'timed_out' | 'fenced' | 'refused' | 'unproven'
+  blockedOn?: string
   turn?: 'own' | 'shared'
   outcome?: 'success' | 'failure' | 'cancellation'
 }
@@ -24,6 +25,7 @@ export class Failure extends Error {
 export function validateWait(r: Receipt, w: Wait) {
   if (!r.request || !r.session || w.request !== r.request || w.session !== r.session)
     throw new Failure('unbound', true)
+  if (w.blockedOn) throw new Failure('blocked')
   if (w.status === 'timed_out') return false
   if (w.status !== 'done' || w.turn !== 'own') throw new Failure('unproven', true)
   if (w.outcome !== 'success')

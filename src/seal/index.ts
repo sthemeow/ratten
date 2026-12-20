@@ -7,6 +7,7 @@ import {
   mkdtempSync,
   readFileSync,
   readdirSync,
+  renameSync,
   rmSync,
   writeFileSync,
 } from 'node:fs'
@@ -93,9 +94,20 @@ export class Vault {
   init(source: string) {
     mkdirSync(this.root, { recursive: true, mode: 0o700 })
     if (!existsSync(this.repo)) {
-      git(this.root, ['clone', '--no-local', '--no-checkout', '--', resolve(source), this.repo])
-      git(this.repo, ['checkout', '--detach', this.base])
-      git(this.repo, ['remote', 'remove', 'origin'])
+      // Publish only a completely prepared clone. Another worker may win this race.
+      const temp = mkdtempSync(join(this.root, 'init-'))
+      try {
+        git(this.root, ['clone', '--no-local', '--no-checkout', '--', resolve(source), temp])
+        git(temp, ['checkout', '--detach', this.base])
+        git(temp, ['remote', 'remove', 'origin'])
+        try {
+          renameSync(temp, this.repo)
+        } catch (e) {
+          if (!['ENOTEMPTY', 'EEXIST'].includes((e as NodeJS.ErrnoException).code ?? '')) throw e
+        }
+      } finally {
+        rmSync(temp, { recursive: true, force: true })
+      }
     }
     if (resolveBase(this.repo, 'HEAD') !== this.base) throw Error('BASE_MISMATCH')
     const entries = git(this.repo, ['ls-tree', '-r', this.base]).toString()
@@ -150,7 +162,9 @@ export class Vault {
       .trim()
     const patch = sha(bytes)
     git(this.repo, ['update-ref', 'refs/racer/' + head, head])
-    writeFileSync(join(this.root, patch + '.patch'), bytes, { mode: 0o600 })
+    const temp = join(this.root, randomUUID() + '.tmp')
+    writeFileSync(temp, bytes, { mode: 0o600, flag: 'wx' })
+    renameSync(temp, join(this.root, patch + '.patch'))
     const snapshot = { base, tree, head, patch }
     this.check(snapshot)
     return snapshot

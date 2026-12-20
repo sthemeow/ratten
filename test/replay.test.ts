@@ -50,3 +50,36 @@ test('16 clients with one key, one lease, no implicit replay across restart', (t
   db.close()
   assert.throws(() => first.get(id), /PLAN_CHANGED/)
 })
+
+import { Worker } from 'node:worker_threads'
+test('16 concurrent deliveries and lease requests', async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'contention-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const file = join(dir, 'db')
+  new Store(file).close()
+  const built = make()
+  const start = new SharedArrayBuffer(4)
+  const gate = new Int32Array(start)
+  let ready = 0
+  const results = await Promise.all(
+    Array.from(
+      { length: 16 },
+      () =>
+        new Promise<{ id: string; leased: boolean }>((resolve, reject) => {
+          const w = new Worker(new URL('./contender.ts', import.meta.url), {
+            workerData: { file, built, start },
+          })
+          w.on('error', reject)
+          w.on('message', (message) => {
+            if (message !== 'ready') return resolve(message)
+            if (++ready === 16) {
+              Atomics.store(gate, 0, 1)
+              Atomics.notify(gate, 0)
+            }
+          })
+        }),
+    ),
+  )
+  assert.equal(new Set(results.map((r) => r.id)).size, 1)
+  assert.equal(results.filter((r) => r.leased).length, 1)
+})
