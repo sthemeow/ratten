@@ -1,0 +1,6 @@
+workflow: race
+base: HEAD
+task:
+  title: Answer fixture
+  objective: Write answer.txt containing 42.
+  acceptance: [The file contains the correct number.]

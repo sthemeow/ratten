@@ -1,0 +1,8 @@
+node_modules/
+.ratten/
+*.db*
+*.bundle
+*.patch
+credential.json
+*.key
+*.lock.db*

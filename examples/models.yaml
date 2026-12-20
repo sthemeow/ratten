@@ -1,0 +1,5 @@
+models:
+  alpha: {agent: fakeA, model: alpha-1, family: alpha, effort: high}
+  beta: {agent: fakeB, model: beta-1, family: beta, effort: high}
+aliases:
+  fast: beta

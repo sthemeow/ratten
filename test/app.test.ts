@@ -1,0 +1,449 @@
+import test, { type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdirSync, cpSync, writeFileSync, appendFileSync, chmodSync } from 'node:fs'
+import { randomUUID, createHash } from 'node:crypto'
+import { join } from 'node:path'
+import { once } from 'node:events'
+import { createServer } from 'node:net'
+import { setTimeout as delay } from 'node:timers/promises'
+import { healthy, serve } from '../src/service/index.ts'
+import { DatabaseSync } from 'node:sqlite'
+import { fixture } from './fixture.ts'
+import { settings, credential } from '../src/service/config.ts'
+import { HostQueue } from '../src/service/queue.ts'
+import { Engine } from '../src/engine/index.ts'
+import { FakeExecutor } from '../src/executor/fake.ts'
+import { Jobs, type Actor } from '../src/app/jobs.ts'
+import { Auth } from '../src/app/auth.ts'
+import { http } from '../src/app/http.ts'
+
+const human: Actor = { type: 'human', sub: randomUUID() },
+  agent: Actor = { type: 'agent', sub: randomUUID() },
+  other: Actor = { type: 'human', sub: randomUUID() }
+const task = { title: 'Test 42', objective: 'write answer.txt', acceptance: ['42'] }
+const body = { pipeline: 'race', task }
+function setup(t: TestContext, auto = false, slots = 1) {
+  const { root, source } = fixture(t)
+  const dir = join(root, '.config/ratten'),
+    config = join(root, 'examples')
+  mkdirSync(dir, { recursive: true })
+  cpSync('examples', config, { recursive: true })
+  if (auto) appendFileSync(join(config, 'workflows/race.yaml'), '\nselection: auto\n')
+  const secretFile = join(root, 'secret'),
+    file = join(root, 'service.yaml')
+  const raw = {
+    version: 1,
+    origin: 'https://app.example',
+    issuer: 'https://raft.example',
+    server: randomUUID(),
+    clientId: 'ratten',
+    eventServerSlug: 'demo',
+    port: 17776,
+    secretFile,
+    agents: { [agent.sub]: human.sub },
+    pipelines: {
+      race: {
+        repo: source,
+        config,
+        workflow: 'race',
+        owners: [human.sub, other.sub],
+        agents: [agent.sub],
+      },
+      solo: { repo: source, config, workflow: 'solo', owners: [human.sub] },
+    },
+    executor: { mode: 'simulation' },
+  }
+  writeFileSync(secretFile, 'test-only', { mode: 0o600 })
+  writeFileSync(file, JSON.stringify(raw), { mode: 0o600 })
+  writeFileSync(join(dir, 'host.yaml'), JSON.stringify({ version: 1, runs: slots, sessions: slots }), {
+    mode: 0o600,
+  })
+  const s = settings(file, root),
+    cfg = s.cfg,
+    executor = new FakeExecutor()
+  function open() {
+    const queue = new HostQueue(root, s.owner, s.limits)
+    const engine = new Engine(root, executor)
+    const jobs = new Jobs(root, cfg, engine, queue)
+    return {
+      jobs,
+      queue,
+      engine,
+      async close() {
+        await jobs.close()
+        engine.close()
+        queue.close()
+      },
+    }
+  }
+  let app = open()
+  t.after(() => app.close())
+  function preview(actor: Actor = agent) {
+    const p = app.jobs.invoke(actor, 'preview', body)
+    if (!('preview' in p)) throw Error()
+    return { preview: p.preview, expected: p.plan_sha256 }
+  }
+  function run(actor: Actor = agent, input = preview(actor)) {
+    const r = app.jobs.invoke(actor, 'run', input)
+    if (!('run' in r)) throw Error()
+    return r
+  }
+  async function drain() {
+    for (let i = 0; i < 20; i++) {
+      app.jobs.pump()
+      await app.jobs.idle()
+      if (!app.queue.occupied().length) return
+    }
+    assert.fail('stalled')
+  }
+  return {
+    root,
+    file,
+    raw,
+    config,
+    secretFile,
+    s,
+    cfg,
+    executor,
+    preview,
+    run,
+    drain,
+    get app() {
+      return app
+    },
+    async restart() {
+      await app.close()
+      app = open()
+    },
+  }
+}
+test('actor, owner, pipeline, digest and expiry are bound at preview; one start survives restart', async (t) => {
+  const x = setup(t)
+  const p = x.preview(),
+    j = x.app.jobs
+  assert.throws(() => x.run(human, p), /INVALID_PREVIEW/)
+  assert.throws(() => x.run(agent, { ...p, expected: '0'.repeat(64) }), /INVALID_PREVIEW/)
+  assert.throws(() => j.invoke(agent, 'preview', { ...body, pipeline: 'solo' }), /FORBIDDEN/)
+  assert.throws(() => j.invoke(agent, 'preview', { ...body, owner: agent.sub }))
+  assert.throws(() => j.invoke(agent, 'run', { ...p, task }))
+  const db = new DatabaseSync(join(x.root, 'app.db'))
+  db.prepare('UPDATE previews SET expires=0 WHERE id=?').run(p.preview)
+  db.close()
+  assert.throws(() => x.run(agent, p), /EXPIRED/)
+  const old = x.preview()
+  appendFileSync(
+    join(x.config, 'workflows/race.yaml'),
+    '\ntools: {codexSandbox: outer, claudeWriter: [Read, Edit]}\n',
+  )
+  assert.throws(() => x.run(agent, old), /PLAN_CHANGED/)
+  const fresh = x.preview()
+  const r = x.run(agent, fresh)
+  await x.restart()
+  assert.equal(x.run(agent, fresh).run, r.run)
+  assert.equal(x.app.jobs.history(human).runs.length, 1)
+  assert.equal(x.app.jobs.history(other).runs.length, 0)
+  x.cfg.agents[agent.sub] = other.sub
+  for (const a of [human, other, agent])
+    assert.throws(() => x.app.jobs.invoke(a, 'status', { run: r.run }), /FORBIDDEN/)
+  x.app.jobs.pump()
+  await x.app.jobs.idle()
+  assert.equal(x.app.engine.status(r.run).outcome, 'cancelled')
+  assert.equal(x.executor.calls.length, 0)
+})
+for (const auto of [true, false])
+  test(
+    'agent-owned task, immutable ' +
+      (auto ? 'automatic' : 'manual') +
+      ' selection, owner-only revalidated patch',
+    async (t) => {
+      const x = setup(t, auto)
+      const { run } = x.run(),
+        choice = { run, candidate: 1 }
+      await x.drain()
+      const j = x.app.jobs
+      for (const actor of [agent, other]) {
+        assert.throws(() => j.pick(actor, choice), /FORBIDDEN/)
+        assert.throws(() => j.export(actor, { run }), /FORBIDDEN/)
+      }
+      assert.throws(() => j.invoke(other, 'report', { run }), /FORBIDDEN/)
+      const r = j.invoke(agent, 'report', { run })
+      if (!('text' in r)) throw Error()
+      assert.match(String(r.text), /eligible=2/)
+      if (!auto) assert.throws(() => j.export(human, { run }), /NO_SELECTION/)
+      assert.equal(j.pick(human, choice).selected, 1)
+      await x.restart()
+      assert.throws(() => x.app.jobs.pick(human, { run, candidate: 2 }), /CHOICE_LOCKED/)
+      assert.match(x.app.jobs.export(human, { run }).toString(), /answer.txt/)
+      const db = new DatabaseSync(join(x.root, 'app.db'))
+      db.exec("UPDATE picks SET digest='changed'")
+      db.close()
+      assert.throws(() => x.app.jobs.export(human, { run }), /MISMATCH/)
+    },
+  )
+test('queue survives restart, cancellation releases a waiting job and parallel sessions overlap', async (t) => {
+  const x = setup(t, false, 2)
+  const first = x.run(human),
+    second = x.run(),
+    third = x.run()
+  assert.equal(third.position, 1)
+  await x.restart()
+  const j = x.app.jobs
+  assert.throws(() => j.invoke(agent, 'cancel', { run: first.run }), /FORBIDDEN/)
+  assert.equal((j.invoke(agent, 'cancel', { run: third.run }) as { status: string }).status, 'cancelled')
+  let max = 0,
+    live = 0
+  const launch = x.executor.launch.bind(x.executor)
+  x.executor.launch = async (job) => {
+    max = Math.max(++live, max)
+    await new Promise((r) => setTimeout(r, 30))
+    live--
+    return launch(job)
+  }
+  await x.drain()
+  assert.equal(max, 2)
+  for (const r of [first, second]) assert.equal(x.app.engine.status(r.run).eligible, 2)
+})
+test('private client secret must remain 0600; server-local Agent handoff has no human fallback', async (t) => {
+  const x = setup(t)
+  assert.equal(credential(x.s), 'test-only')
+  chmodSync(x.secretFile, 0o644)
+  assert.throws(() => credential(x.s), /INVALID_CREDENTIAL/)
+  x.cfg.agentHandoff = 'v1'
+  delete x.cfg.eventServerSlug
+  const auth = new Auth(x.cfg, 'test', async (input, init) => {
+    if (String(input).endsWith('/token')) {
+      assert.equal((init!.body as URLSearchParams).get('agent_handoff_verifier'), 'v'.repeat(43))
+      return Response.json({ access_token: 'fake', scope: 'identity', expires_in: 300 })
+    }
+    return Response.json({
+      ...agent,
+      scope: 'identity',
+      client_id: x.cfg.clientId,
+      server_id: x.cfg.server,
+    })
+  })
+  await assert.rejects(
+    auth.callback(new URLSearchParams({ code: randomUUID() }), '', x.app.jobs),
+    /LOGIN_REQUIRED/,
+  )
+  const r = await auth.complete({ code: randomUUID(), verifier: 'v'.repeat(43) }, x.app.jobs)
+  assert.match(r.cookie, /^__Host-raft_app_admin_agent_session=.*SameSite=Strict/)
+  await assert.rejects(auth.actor(r.cookie, 'human'))
+  assert.deepEqual(await auth.actor(r.cookie, 'agent'), agent)
+})
+test('login, seven HTTP actions, gated website, completion event retry with one request and durable event id', async (t) => {
+  const x = setup(t),
+    { cfg } = x
+  const calls: string[] = [],
+    events: unknown[] = []
+  const code = randomUUID(),
+    request = randomUUID()
+  let challenge = '',
+    invalid = false,
+    granted = false
+  const mock: typeof fetch = async (url, init) => {
+    assert.equal(init?.redirect, 'error')
+    const path = String(url).slice((cfg.issuer + '/api/oauth/').length)
+    calls.push(path)
+    const auth = new Headers(init?.headers).get('authorization')
+    const p = init?.body as URLSearchParams
+    if (path === 'token') {
+      if (p.get('requestId') === request) {
+        assert.equal(p.get('grant_type'), 'urn:slock:grant-type:agent_request')
+        assert.equal(p.get('resource'), 'urn:raft:server:' + cfg.server + ':agent-inbound')
+        return Response.json({
+          scope: 'agent:event:write',
+          resource: p.get('resource'),
+          access_token: 'event',
+          expires_in: 60,
+        })
+      }
+      const h = p.get('code') === 'human'
+      if (h)
+        assert.equal(createHash('sha256').update(p.get('code_verifier')!).digest('base64url'), challenge)
+      else assert.equal(p.get('code'), code)
+      return Response.json({
+        scope: h ? 'openid profile' : 'identity',
+        access_token: h ? 'human' : 'agent',
+        expires_in: 1800,
+      })
+    }
+    if (path === 'userinfo')
+      return Response.json({
+        ...(auth === 'Bearer human' ? human : agent),
+        scope: auth === 'Bearer human' ? 'openid profile' : 'identity',
+        server_id: invalid ? randomUUID() : cfg.server,
+        client_id: cfg.clientId,
+      })
+    if (path === 'requests/agent') {
+      assert.equal(JSON.parse(String(init?.body)).agentId, agent.sub)
+      return Response.json({
+        requestId: request,
+        agent: { id: agent.sub, serverId: cfg.server },
+        status: 'pending',
+      })
+    }
+    if (path === 'agent-events') {
+      assert.equal(auth, 'Bearer event')
+      events.push(JSON.parse(String(init?.body)))
+      return Response.json({}, { status: granted ? 200 : 503 })
+    }
+    throw Error('unexpected')
+  }
+  const j = x.app.jobs,
+    auth = new Auth(cfg, 'fake', mock),
+    server = http(cfg, auth, j)
+  server.listen(0, '127.0.0.1')
+  await once(server, 'listening')
+  t.after(() => {
+    server.close()
+    server.closeAllConnections()
+  })
+  const address = server.address()
+  if (!address || typeof address === 'string') throw Error()
+  const url = 'http://127.0.0.1:' + address.port
+  const get = (path: string, cookie = '') =>
+    fetch(url + path, { headers: { cookie }, redirect: 'manual' })
+  const post = (path: string, cookie: string, data: unknown, web = false) =>
+    fetch(url + path, {
+      method: 'POST',
+      headers: {
+        cookie,
+        'Content-Type': 'application/json',
+        ...(web ? { Origin: cfg.origin, 'X-Ratten': '1' } : {}),
+      },
+      body: JSON.stringify(data),
+    })
+  const cookie = (r: Response) => r.headers.get('set-cookie')!.split(';')[0]
+  const manifest = await (await get('/.well-known/raft-agent-manifest.json')).json()
+  assert.equal(manifest.actions.length, 7)
+  assert.equal(manifest.actions.filter((a: { effect: string }) => a.effect === 'read').length, 4)
+  assert.equal((await get('/callback?code=human&state=bad')).status, 401)
+  assert.equal((await post('/actions/list_pipelines', '', {})).status, 401)
+  const login = await get('/login')
+  const u = new URL(login.headers.get('location')!)
+  challenge = u.searchParams.get('code_challenge')!
+  const cb = '/callback?code=human&state=' + u.searchParams.get('state')
+  const h = cookie(await get(cb, cookie(login)))
+  assert.equal((await get(cb, cookie(login))).status, 401)
+  const a = cookie(await get('/callback?code=' + code))
+  assert.equal((await post('/actions/list_pipelines', h, {})).status, 401)
+  assert.equal((await post('/web/history', a, {}, true)).status, 401)
+  assert.equal((await post('/web/history', h, {})).status, 403)
+  const action = async (op: string, data: object) => {
+    const res = await post('/actions/' + op, a, data)
+    assert.equal(res.status, 200, op)
+    return res.json()
+  }
+  assert.equal((await action('list_pipelines', {})).pipelines.length, 1)
+  assert.equal((await action('describe_pipeline', { pipeline: 'race' })).selection, 'manual')
+  const p = await action('preview', body)
+  const { run } = await action('run', { preview: p.preview, expected: p.plan_sha256 })
+  assert.equal((await action('status', { run })).mode, 'offline_simulation')
+  await x.drain()
+  assert.equal((await action('report', { run })).eligible, 2)
+  assert.equal((await post('/actions/pick', a, { run, candidate: 1 })).status, 400)
+  assert.equal((await post('/web/pick', h, { run, candidate: 1 }, true)).status, 200)
+  assert.match(await (await post('/web/export', h, { run }, true)).text(), /answer.txt/)
+  assert.equal((await action('cancel', { run })).outcome, 'complete')
+  const notify = () => {
+    j.pump((sub, id) => auth.notify(sub, id))
+    return j.idle()
+  }
+  await notify()
+  const db = new DatabaseSync(join(x.root, 'app.db'))
+  db.exec('UPDATE previews SET retry=0')
+  await notify()
+  db.exec('UPDATE previews SET retry=0')
+  granted = true
+  await notify()
+  await notify()
+  db.close()
+  assert.equal(calls.filter((p) => p === 'requests/agent').length, 1)
+  assert.deepEqual(
+    events,
+    [0, 1].map(() => ({
+      agentId: agent.sub,
+      kind: 'event',
+      summary: 'Ratten run ' + run + ' finished. Use report to view the results.',
+      externalEventId: 'ratten-' + run,
+      payload: { run },
+    })),
+  )
+  invalid = true
+  assert.notEqual((await post('/actions/report', a, { run })).status, 200)
+})
+test('service config accepts the hpv address and rejects addresses containing ports', (t) => {
+  const { root, file, raw } = setup(t)
+  writeFileSync(file, JSON.stringify({ ...raw, host: '10.13.21.5' }))
+  const { cfg } = settings(file, root)
+  assert.equal(cfg.host, '10.13.21.5')
+  assert.equal(cfg.origin, raw.origin)
+  writeFileSync(file, JSON.stringify({ ...raw, host: '10.13.21.5:9060' }))
+  assert.throws(() => settings(file, root))
+})
+for (const host of [undefined, '127.0.0.2'])
+  test('service binds ' + (host ?? 'default loopback') + ' and updates health', async (t) => {
+    const { root, file, raw } = setup(t)
+    writeFileSync(file, JSON.stringify({ ...raw, host }))
+    const s = settings(file, root)
+    const address = host ?? '127.0.0.1'
+    assert.equal(s.cfg.host, address)
+    const sock = createServer()
+    sock.listen(0, address)
+    await once(sock, 'listening')
+    const addr = sock.address()
+    if (!addr || typeof addr === 'string') throw Error()
+    s.cfg.port = addr.port
+    sock.close()
+    await once(sock, 'close')
+    const ac = new AbortController()
+    const serving = serve(s, ac.signal, async () => {
+      throw Error('NETWORK')
+    })
+    try {
+      for (let i = 0; i < 100 && !healthy(s); i++) await delay(10)
+      assert.ok(healthy(s))
+      assert.ok(!healthy(s, Date.now() + 100000))
+      const response = await fetch('http://' + address + ':' + s.cfg.port + '/')
+      assert.match(await response.text(), /使用 Raft 登录/)
+    } finally {
+      ac.abort()
+      await serving
+    }
+    assert.ok(!healthy(s))
+  })
+test('denied browser, legacy and v1 identities allocate no session and leave an authorized session intact', async (t) => {
+  const x = setup(t),
+    { cfg } = x
+  let actor = agent
+  const auth = new Auth(cfg, 'test', async (url) =>
+    Response.json(
+      String(url).endsWith('/token')
+        ? { access_token: 'fake', scope: 'identity openid', expires_in: 300 }
+        : { ...actor, scope: 'identity openid', client_id: cfg.clientId, server_id: cfg.server },
+    ),
+  )
+  const j = x.app.jobs
+  const legacy = () => auth.callback(new URLSearchParams({ code: randomUUID() }), '', j)
+  const prior = await legacy()
+  const sessions = auth['sessions']
+  assert.equal(sessions.size, 1)
+  actor = { type: 'agent', sub: randomUUID() }
+  await assert.rejects(legacy(), /FORBIDDEN/)
+  cfg.agentHandoff = 'v1'
+  await assert.rejects(auth.complete({ code: randomUUID(), verifier: 'v'.repeat(43) }, j), /FORBIDDEN/)
+  actor = { type: 'human', sub: randomUUID() }
+  const start = auth.begin()
+  await assert.rejects(
+    auth.callback(
+      new URLSearchParams({ code: 'human', state: new URL(start.location).searchParams.get('state')! }),
+      start.cookie,
+      j,
+    ),
+    /FORBIDDEN/,
+  )
+  assert.equal(sessions.size, 1)
+  actor = agent
+  assert.deepEqual(await auth.actor(prior.cookie, 'agent'), agent)
+})
