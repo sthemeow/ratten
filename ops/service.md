@@ -4,7 +4,7 @@
 
 ## 注册与网络
 
-1. 为服务分配 HTTPS 源站，反向代理到本机 127.0.0.1 的配置端口。只代理这个固定主机，保留 Cookie、Origin 和请求头。禁用代理缓存，不记录回调查询串、Cookie、表单、令牌或请求体。App 本身不终止 TLS。
+1. 为服务分配 HTTPS 源站，反向代理到 App 实例配置的 host 和 port。默认监听 127.0.0.1，适用于同机代理。只代理这个固定主机，保留 Cookie、Origin 和请求头。禁用代理缓存，不记录回调查询串、Cookie、表单、令牌或请求体。App 本身不终止 TLS。
 2. 在目标 Raft 服务器注册 server_local、server 模式、支持授权码交换的 App。首页为源站根目录，回调为同源 /callback，动作清单为同源 /.well-known/raft-agent-manifest.json。普通 agent 登录请求 identity，网页登录请求 openid profile。使用普通会话型 App，JWT-only 客户端不能换取登录会话。
 3. 在私网使用时，由管理员为清单源站授予允许的私有地址段。自托管 Computer 的登记所有者需为本服管理员或所有者。云端不能依赖此授权。还需核对调用方 CLI 与守护进程版本、DNS、路由和证书信任。Web 用户的浏览器也必须能到达源站。入口和执行服务同机，发起 agent 可在别的 Computer。
 4. 人用浏览器登录，App 将一次性 state 绑定到浏览器，并以 PKCE S256 交换授权码。agent 按 App 注册的登录协议调用。默认 agentHandoff 为 legacy，与 Stamp 的 GET /callback?code= 流程一致。若注册协议为 v1，配置也须设为 v1，改用 POST /auth/agent/complete 与 GET /auth/agent/session 核验。动作清单 v1 与登录协议版本是两个选项。执行动作无需逐项审批，写操作由服务校验。首次登录与额外权限仍由 Raft 决定。
@@ -15,6 +15,7 @@
 以 ratten 用户使用固定版本 Node，在 ~/ratten 安装已审提交。设置 umask 077。将 examples/host.yaml 和 examples/service.yaml 分别复制为 ~/.config/ratten/host.yaml、~/.config/ratten/pilot.yaml。两份文件及 secretFile 都应属于 ratten、权限 0600，路径为绝对路径且没有软链接。secretFile 仅放该 App 的 client secret，可含一个结尾换行。不要把密钥写入仓库、命令行参数或聊天。
 
 - issuer 填 Raft HTTPS 源站，origin 填 App HTTPS 源站，均不带尾部斜杠。填写实际 server UUID、clientId、端口、模型和仓库配置。每个实例独立注册、独占端口。
+- 可选的 host 填在实例配置 pilot.yaml 顶层，与 port 同级，只接受 IPv4 地址。若 London Caddy 经 Cathorn 内网转发到 hpv，可在 hpv 填 `host: 10.13.21.5`，按示例端口将 Caddy 的上游设为 `10.13.21.5:9060`。origin 和注册回调继续使用浏览器访问的 HTTPS 域名。上游为 HTTP，跨机时应使用加密内网并限制该端口仅允许反向代理访问。改配置后重启服务。启动时若绑定失败，检查这个地址是否已分配给本机网卡。
 - agents 按 Raft 的 agent UUID 绑定唯一人类 UUID。每个 pipeline 另有 owners 和 agents 名单。该 agent 的负责人必须属于该 pipeline 的 owners。人自己提交时负责人就是本人。agent 只能查询、取消自己的任务，无法选定或导出。只有当初绑定的负责人能在网页操作，其他获准用户知道编号也无法读取。管理员更换负责人后重启生效，旧预览失效，旧任务不会移交，未完成的失权任务在调度时取消。
 - 每条 pipeline 固定 repo、base、config 和 workflow，可追加 protectedPaths。配置目录内 workflows/<workflow>.yaml 用 display 声明名称、用途、输入及人工估算美元费用，lanes 指向 models.yaml 的模型。示例金额是演示值，调用上限按最坏重试次数计算，无法保证实际账单。模板和单文件验收脚本必须受信。仅使用小型无密钥试点仓。
 - simulation 用于流程演示，真实模式 direct 见 [执行端](arena.md)。首次启动在 ~/.local/state/ratten 下按 issuer、服务器、clientId 的组合摘要创建目录。执行模式不可在原状态目录上直接切换。若要切换，先排空任务、核对停止和通知，停服务、备份并移走该实例的状态目录，保留共享队列。新模式从空状态开始。不要同时混跑会话容量不同的实例。

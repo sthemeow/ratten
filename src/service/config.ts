@@ -39,6 +39,7 @@ const config = z.strictObject({
   server: id,
   clientId: z.string().regex(/^[a-zA-Z0-9._-]{1,150}$/),
   secretFile: path,
+  host: z.ipv4().default('127.0.0.1'),
   port: z.int().min(1024).max(65535),
   eventServerSlug: key.optional(),
   agents: z.record(id, id).default({}),

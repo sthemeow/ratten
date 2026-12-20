@@ -98,6 +98,8 @@ function setup(t: TestContext, auto = false, slots = 1) {
   }
   return {
     root,
+    file,
+    raw,
     config,
     secretFile,
     s,
@@ -371,32 +373,46 @@ test('login, seven HTTP actions, gated website, completion event retry with one 
   invalid = true
   assert.notEqual((await post('/actions/report', a, { run })).status, 200)
 })
-test('loopback service inspects the configured workflows, starts, answers health and stops cleanly', async (t) => {
-  const { s } = setup(t)
-  const sock = createServer()
-  sock.listen(0, '127.0.0.1')
-  await once(sock, 'listening')
-  const addr = sock.address()
-  if (!addr || typeof addr === 'string') throw Error()
-  s.cfg.port = addr.port
-  sock.close()
-  await once(sock, 'close')
-  const ac = new AbortController()
-  const serving = serve(s, ac.signal, async () => {
-    throw Error('NETWORK')
-  })
-  try {
-    for (let i = 0; i < 100 && !healthy(s); i++) await delay(10)
-    assert.ok(healthy(s))
-    assert.ok(!healthy(s, Date.now() + 100000))
-    const response = await fetch('http://127.0.0.1:' + s.cfg.port + '/')
-    assert.match(await response.text(), /使用 Raft 登录/)
-  } finally {
-    ac.abort()
-    await serving
-  }
-  assert.ok(!healthy(s))
+test('service config accepts the hpv address and rejects addresses containing ports', (t) => {
+  const { root, file, raw } = setup(t)
+  writeFileSync(file, JSON.stringify({ ...raw, host: '10.13.21.5' }))
+  const { cfg } = settings(file, root)
+  assert.equal(cfg.host, '10.13.21.5')
+  assert.equal(cfg.origin, raw.origin)
+  writeFileSync(file, JSON.stringify({ ...raw, host: '10.13.21.5:9060' }))
+  assert.throws(() => settings(file, root))
 })
+for (const host of [undefined, '127.0.0.2'])
+  test('service binds ' + (host ?? 'default loopback') + ' and updates health', async (t) => {
+    const { root, file, raw } = setup(t)
+    writeFileSync(file, JSON.stringify({ ...raw, host }))
+    const s = settings(file, root)
+    const address = host ?? '127.0.0.1'
+    assert.equal(s.cfg.host, address)
+    const sock = createServer()
+    sock.listen(0, address)
+    await once(sock, 'listening')
+    const addr = sock.address()
+    if (!addr || typeof addr === 'string') throw Error()
+    s.cfg.port = addr.port
+    sock.close()
+    await once(sock, 'close')
+    const ac = new AbortController()
+    const serving = serve(s, ac.signal, async () => {
+      throw Error('NETWORK')
+    })
+    try {
+      for (let i = 0; i < 100 && !healthy(s); i++) await delay(10)
+      assert.ok(healthy(s))
+      assert.ok(!healthy(s, Date.now() + 100000))
+      const response = await fetch('http://' + address + ':' + s.cfg.port + '/')
+      assert.match(await response.text(), /使用 Raft 登录/)
+    } finally {
+      ac.abort()
+      await serving
+    }
+    assert.ok(!healthy(s))
+  })
 test('denied browser, legacy and v1 identities allocate no session and leave an authorized session intact', async (t) => {
   const x = setup(t),
     { cfg } = x

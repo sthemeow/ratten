@@ -105,7 +105,7 @@ export async function serve(s: Settings, signal: AbortSignal, fetcher = fetch) {
     for (const [pipeline, p] of Object.entries(cfg.pipelines))
       jobs.invoke({ type: 'human', sub: p.owners[0] }, 'describe_pipeline', { pipeline })
     server = http(cfg, auth, jobs)
-    server.listen(cfg.port, '127.0.0.1')
+    server.listen(cfg.port, cfg.host)
     await once(server, 'listening')
     let next = 0
     while (!signal.aborted) {
