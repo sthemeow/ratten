@@ -282,12 +282,18 @@ test('one shared baseline control prevents dispatch when the requested fix alrea
 test('completed race keeps the other candidate eligible while one stop is unconfirmed', async (t) => {
   const { engine, id, fake, root } = setup(t)
   const stop = fake.stop.bind(fake)
+  let missed = ''
+  const record = engine.store.record.bind(engine.store)
+  let missingLease: import('../src/store/index.ts').Lease | undefined
+  engine.store.record = (lease, op, payload) => {
+    if (op === 'launch' && lease.step === 'X.write') missingLease = lease
+    record(lease, op, payload)
+  }
   fake.stop = async (handle) => {
-    if (
-      handle.model === 'alpha-1' &&
-      !engine.store.get(id).rows.some((r) => r.id === 'X.write' && r.status === 'unknown')
-    )
+    if (handle.model === 'alpha-1' && !missed) {
+      missed = handle.session
       throw Error('missing stop')
+    }
     return stop(handle)
   }
   const pending = await engine.run(id)
@@ -297,5 +303,11 @@ test('completed race keeps the other candidate eligible while one stop is unconf
   assert.equal(pending.candidates[1].status, 'eligible')
   assert.match(engine.report(id), /stop_pending outcome=complete/)
   engine.export(id, 2, join(root, 'winner.patch'))
+  assert.ok(missingLease)
+  engine.store.confirmStop(missingLease, missed)
+  const confirmed = engine.status(id)
+  assert.equal(confirmed.status, 'complete')
+  assert.equal(confirmed.outcome, 'complete')
+  assert.deepEqual(confirmed.candidates, pending.candidates)
   engine.close()
 })

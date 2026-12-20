@@ -38,7 +38,7 @@ echo "$tmp"
 
 默认读取 examples，可给 plan 和 run 传相同的 --config 目录。plan 会打印完整本地计划，可能含任务正文和路径，不应转发。run 返回汇总，complete 表示执行结束，检查 eligible 和逐项原因才能判断是否有可选结果。编号从 1 开始。export 只写入新文件，导出前再次验证。请把状态目录和补丁当作私有源码保管。
 
-在另一终端用相同的状态目录运行以下命令。run --id 恢复已存计划，cancel 阻止后续工作和迟到提交。取消后仍有未确认会话时显示 stop_pending。unconfirmed_stops 记录已登记启动意图但尚未确认停止的数量。已结束的任务不能靠重复取消改写历史。
+在另一终端用相同的状态目录运行以下命令。run --id 恢复已存计划，cancel 阻止后续工作和迟到提交。运行时 outcome 为 null。进入终态后 outcome 保留 complete、expired 或 cancelled。若仍有会话未确认停止，status 显示 stop_pending，确认后恢复为原结局。结果资格和导出始终按 outcome 判断。unconfirmed_stops 记录已登记启动意图但尚未确认停止的数量。已结束的任务不能靠重复取消改写历史。
 
 ```sh
 node src/cli/main.ts run --state <state-dir> --id <run-id>
@@ -66,6 +66,8 @@ node src/cli/main.ts cancel --state <state-dir> --id <run-id>
 
 先落库操作意图，再调用执行器。按租约轮次拒收过期结果。重启后可在步骤边界继续。已发意图缺回执或活跃步骤租约过期均保守记为 unknown，不自动重派。仍有有效租约时 run 可能返回 running，租约到期后再次 run --id 驱动收尾。R0 没有后台守护进程，真实端的主动对账与停止确认需要后续适配。
 
-R0 只支持本机可信输入，状态目录由控制程序独占。普通文件树上限 2000 文件和 16 MiB，拒绝软链、硬链、子模块、嵌套仓库、node_modules 和常见 .env 文件。只读权限和 Node 权限参数不能提供跨用户或网络隔离，也不能识别任意秘密。不要使用生产仓库、真实凭据或不可信配置。示例状态保留在输出目录，复核后可清理。
+R0 从 Git 原始 blob 按字节恢复基线、写手、测试和审核副本，不执行 .gitattributes 声明的换行或过滤转换。每个席位独立保存 refs/racer/<lane>。
+
+R0 只支持本机可信输入，状态目录由控制程序独占。只支持 UTF-8 文件名。普通文件树上限 2000 文件和 16 MiB，拒绝软链、硬链、子模块、嵌套仓库、node_modules 和常见 .env 文件。只读权限和 Node 权限参数不能提供跨用户或网络隔离，也不能识别任意秘密。不要使用生产仓库、真实凭据或不可信配置。示例状态保留在输出目录，复核后可清理。
 
 测试在 test/ 下。check 覆盖编译拒绝和摘要，snapshot 覆盖六类 Git 变化，replay 覆盖 16 个并发请求和过期租约，structure 覆盖两种完成顺序、双故障、取消、证据错配与模拟消息重投，cli 通过独立进程运行六个命令。
