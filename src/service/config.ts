@@ -67,37 +67,49 @@ export function credential({ cfg, who }: Settings) {
   const spec = cfg.identity
   const file = 'profileDir' in spec ? join(spec.profileDir, 'credential.json') : spec.credentialFile
   try {
-    if (realpathSync(file) !== file) throw Error()
-    const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
-    try {
-      const st = fstatSync(fd)
+    const raw = readPrivateFile(file, 65536)
+    let value: unknown
+    if ('profileDir' in spec) {
+      const data = JSON.parse(raw)
       if (
-        !st.isFile() ||
-        st.uid !== process.getuid!() ||
-        (st.mode & 0o7777) !== 0o600 ||
-        st.nlink !== 1 ||
-        !st.size ||
-        st.size > 65536
+        data.agentId !== who.self ||
+        data.serverUrl !== cfg.origin ||
+        (data.serverId != null && data.serverId !== who.server)
       )
         throw Error()
-      const raw = readFileSync(fd, 'utf8')
-      let value: unknown
-      if ('profileDir' in spec) {
-        const data = JSON.parse(raw)
-        if (
-          data.agentId !== who.self ||
-          data.serverUrl !== cfg.origin ||
-          (data.serverId != null && data.serverId !== who.server)
-        )
-          throw Error()
-        value = data.apiKey
-      } else value = raw.replace(/\r?\n$/, '')
-      if (typeof value !== 'string' || !/^[!-~]{1,8192}$/.test(value)) throw Error()
-      return value
-    } finally {
-      closeSync(fd)
-    }
+      value = data.apiKey
+    } else value = raw.replace(/\r?\n$/, '')
+    if (typeof value !== 'string' || !/^[!-~]{1,8192}$/.test(value)) throw Error()
+    return value
   } catch {
     throw Error('INVALID_CREDENTIAL')
+  }
+}
+
+function readPrivateFile(file: string, maxBytes: number) {
+  if (realpathSync(file) !== file) throw Error()
+  const fd = openSync(file, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK)
+  try {
+    const st = fstatSync(fd)
+    if (
+      !st.isFile() ||
+      st.uid !== process.getuid!() ||
+      (st.mode & 0o7777) !== 0o600 ||
+      st.nlink !== 1 ||
+      !st.size ||
+      st.size > maxBytes
+    )
+      throw Error()
+    return readFileSync(fd, 'utf8')
+  } finally {
+    closeSync(fd)
+  }
+}
+
+export function privateConfig(file: string) {
+  try {
+    return yaml(readPrivateFile(file, 262144))
+  } catch {
+    throw Error('BAD_CONFIG')
   }
 }

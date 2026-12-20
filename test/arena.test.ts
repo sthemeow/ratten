@@ -1,3 +1,4 @@
+import { privateConfig } from '../src/service/config.ts'
 import test from 'node:test'
 
 import assert from 'node:assert/strict'
@@ -73,4 +74,20 @@ test('supervisor confirms nonzero worker exits and reports collection errors onl
     assert.deepEqual(await seat.close(true), { error })
     assert.equal(existsSync(work), false)
   }
+})
+
+test('arena config must be an owned private 0600 regular file without links', (t) => {
+  const { root } = fixture(t)
+  const conf = join(root, 'arena.yaml')
+  writeFileSync(conf, 'version: 1', { mode: 0o600 })
+  assert.deepEqual(privateConfig(conf), { version: 1 })
+  chmodSync(conf, 0o640)
+  assert.throws(() => privateConfig(conf), /BAD_CONFIG/)
+  chmodSync(conf, 0o600)
+  symlinkSync(conf, conf + '.link')
+  symlinkSync(root, root + '/alias')
+  assert.throws(() => privateConfig(conf + '.link'), /BAD_CONFIG/)
+  assert.throws(() => privateConfig(join(root, 'alias', 'arena.yaml')), /BAD_CONFIG/)
+  linkSync(conf, conf + '.hard')
+  assert.throws(() => privateConfig(conf), /BAD_CONFIG/)
 })

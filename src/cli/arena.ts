@@ -1,8 +1,8 @@
 #!/usr/bin/env node
 import { DatabaseSync } from 'node:sqlite'
-import { lstatSync, readFileSync, unlinkSync, existsSync } from 'node:fs'
+import { lstatSync, unlinkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { yaml } from '../config/index.ts'
+import { privateConfig } from '../service/config.ts'
 import { arena, prepare } from '../orca/pool.ts'
 import { uid, listen } from '../orca/ipc.ts'
 import { home } from '../orca/sandbox.ts'
@@ -16,7 +16,7 @@ async function main() {
   const peer = uid('racer'),
     self = uid('orca-racer')
   if (process.getuid!() !== self || peer === self) throw Error()
-  const cfg = arena.parse(yaml(readFileSync(file, 'utf8')))
+  const cfg = arena.parse(privateConfig(file))
   const path = cfg.address.slice('unix://'.length)
   const dir = lstatSync('/srv/racer/ipc')
   if (
@@ -58,6 +58,10 @@ async function main() {
 }
 main().catch((e) => {
   const errors = [
+    'BAD_CONFIG',
+    'VERSION_MISMATCH',
+    'WORKER_FAILED',
+    'NO_QUOTA',
     'LOGIN_REQUIRED',
     'UNTRUSTED_BINARY',
     'MEMORY_UNKNOWN',
