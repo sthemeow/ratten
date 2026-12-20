@@ -14,6 +14,7 @@ const safe = new Set([
   'verification_failed',
   'review_invalid',
   'blocked',
+  'baseline_failed',
   'mismatch',
   'internal',
   'expired',
@@ -27,13 +28,20 @@ const safe = new Set([
 ])
 export function summary(run: Run) {
   const candidates = run.plan.matrix.map((m, i) => {
-    const rows = run.rows.filter((r) => r.id.startsWith(m.lane + '.'))
+    const rows = run.rows.filter((r) => r.id === 'baseline' || r.id.startsWith(m.lane + '.'))
     const done = rows.find((r) => r.id === m.lane + '.report')!
     const failed = rows.find(
       (r) => r.status === 'failed' || r.status === 'unknown' || r.status === 'cancelled',
     )
-    const status = done.status === 'ok' ? 'eligible' : (failed?.status ?? 'working')
-    const reason = failed?.result.code ?? (status === 'eligible' ? 'ok' : 'working')
+    const cancelled = run.status === 'cancelled' || run.status === 'expired'
+    const status =
+      cancelled && !failed
+        ? 'cancelled'
+        : done.status === 'ok'
+          ? 'eligible'
+          : (failed?.status ?? 'working')
+    const reason =
+      failed?.result.code ?? (cancelled ? run.status : status === 'eligible' ? 'ok' : 'working')
     return {
       candidate: i + 1,
       status,

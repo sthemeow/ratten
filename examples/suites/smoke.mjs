@@ -1,2 +1,3 @@
-import { readFileSync } from 'node:fs';
-if (readFileSync('answer.txt','utf8').trim() !== '42') process.exitCode = 1;
+import { existsSync, readFileSync } from 'node:fs'
+if (!existsSync('answer.txt') || readFileSync('answer.txt', 'utf8').trim() !== '42')
+  process.exitCode = 1

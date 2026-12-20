@@ -192,6 +192,23 @@ export class Vault {
   check(s: Snapshot) {
     return this.materialize(s)
   }
+  baseline() {
+    const dir = mkdtempSync(join(this.root, 'base-'))
+    try {
+      this.indexed((idx) => {
+        git(this.repo, ['read-tree', this.base], undefined, idx)
+        git(this.repo, ['checkout-index', '--all', '--prefix=' + dir + '/'], undefined, idx)
+      })
+      const tree = git(this.repo, ['rev-parse', this.base + '^{tree}'])
+        .toString()
+        .trim()
+      if (this.tree(dir) !== tree) throw Error('BASE_MISMATCH')
+      return { dir, tree }
+    } catch (e) {
+      removeCopy(dir)
+      throw e
+    }
+  }
   copy(s: Snapshot, readOnlyMode = false) {
     const dir = mkdtempSync(join(this.root, 'copy-'))
     try {

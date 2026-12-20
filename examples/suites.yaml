@@ -1,2 +1,2 @@
 suites:
-  smoke: {script: smoke, timeoutMs: 3000}
+  smoke: {script: smoke, timeoutMs: 3000, baseline: fail}

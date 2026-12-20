@@ -54,7 +54,14 @@ const workflow = z.strictObject({
   blockOn: z.enum(['major', 'critical']),
 })
 const suites = z.strictObject({
-  suites: z.record(name, z.strictObject({ script: name, timeoutMs: duration })),
+  suites: z.record(
+    name,
+    z.strictObject({
+      script: name,
+      timeoutMs: duration,
+      baseline: z.enum(['pass', 'fail']).default('pass'),
+    }),
+  ),
 })
 export type Model = z.infer<typeof model>
 export type Request = z.input<typeof requestSchema>

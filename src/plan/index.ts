@@ -52,7 +52,13 @@ function validateGraph(steps: Record<Stage, Stage[]>) {
   )
     throw Error('UNSAFE_GRAPH')
 }
-export type Step = { id: string; kind: Stage; lane: string; needs: string[]; actor: Model | null }
+export type Step = {
+  id: string
+  kind: Stage | 'baseline'
+  lane: string
+  needs: string[]
+  actor: Model | null
+}
 export function compile(root: string, raw: unknown, repo: string, base: string) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw Error('INVALID_BASE')
   const { cfg, models, req, prompts, suite } = load(root, raw)
@@ -76,7 +82,7 @@ export function compile(root: string, raw: unknown, repo: string, base: string) 
     if (families.has(id) && families.get(id) !== m.family) throw Error('AMBIGUOUS_MODEL')
     families.set(id, m.family)
   }
-  const steps: Step[] = []
+  const steps: Step[] = [{ id: 'baseline', kind: 'baseline', lane: '', actor: null, needs: [] }]
   const ids = new Set<string>()
   let jobs = 0
   const matrix = cfg.lanes.map((l) => {
@@ -101,7 +107,7 @@ export function compile(root: string, raw: unknown, repo: string, base: string) 
           id,
           kind,
           lane: l.id,
-          needs: cfg.steps[kind].flatMap(keys),
+          needs: kind === 'write' ? ['baseline'] : cfg.steps[kind].flatMap(keys),
           actor: kind === 'write' ? author : kind === 'review' ? reviewers[i] : null,
         }),
       )

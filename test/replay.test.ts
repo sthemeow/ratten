@@ -32,6 +32,7 @@ test('16 clients with one key, one lease, no implicit replay across restart', (t
     )
   assert.throws(() => first.start('user', 'req', { ...input, base: 'other' }, make), /CONFLICT/)
   assert.notEqual(first.start('user2', 'req', input, make), id)
+  first.finish(first.claim(id)!.lease, 'ok', { code: 'ok' })
   const owners = connections.map((c) => c.claim(id)).filter((c) => !!c)
   assert.equal(owners.length, 1)
   const lease = owners[0].lease
@@ -39,7 +40,7 @@ test('16 clients with one key, one lease, no implicit replay across restart', (t
   now = lease.until
   const next = connections[1].claim(id)!
   assert.equal(next.step.kind, 'report')
-  assert.equal(first.get(id).rows[0].status, 'unknown')
+  assert.equal(first.get(id).rows[1].status, 'unknown')
   assert.equal(first.finish(lease, 'ok', { code: 'ok' }), false)
   assert.throws(() => first.record(lease, 'wait', {}), /STALE/)
   first.cancel(id)

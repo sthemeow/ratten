@@ -33,6 +33,7 @@ function setup(t: TestContext, faults: Record<string, Fault> = {}, wf = 'race') 
 
 test('two independent implementations, recover at a completed boundary, no re-dispatch, export verified tree', async (t) => {
   const { source, state, engine, input, fake, id, root } = setup(t)
+  assert.equal(await engine.tick(id), 1)
   assert.equal(await engine.tick(id), 2)
   engine.close()
   git(source, ['commit', '--allow-empty', '-qm', 'base moved'])
@@ -107,7 +108,7 @@ test('failure injection with solo workflow', async (t) => {
 })
 test('late verification for a different tree cannot pass report', async (t) => {
   const { engine, id, state } = setup(t, {}, 'solo')
-  for (let i = 0; i < 4; i++) await engine.tick(id)
+  for (let i = 0; i < 5; i++) await engine.tick(id)
   const db = new DatabaseSync(join(state, 'racer.db'))
   db.prepare("UPDATE step SET result=json_set(result,'$.tree','other') WHERE id='X.test'").run()
   db.close()
@@ -117,6 +118,7 @@ test('late verification for a different tree cannot pass report', async (t) => {
 })
 test('cancel leaves no new jobs', async (t) => {
   const { engine, id, fake } = setup(t)
+  await engine.tick(id)
   const active = engine.tick(id)
   engine.cancel(id)
   await active
@@ -158,6 +160,7 @@ test('wait verdict and review structure both fail closed', () => {
 
 test('late stop may resolve a cancellation but never make a candidate eligible', async (t) => {
   const { engine, id, fake } = setup(t, {}, 'solo')
+  await engine.tick(id)
   const running = engine.tick(id)
   assert.equal(engine.cancel(id).status, 'stop_pending')
   await running
@@ -257,4 +260,20 @@ test('duplicate verdicts and contradictory critical findings cannot pass', () =>
   assert.equal(review(answer, 'major')?.passed, false)
   assert.equal(review(answer, 'critical')?.passed, true)
   assert.equal(review(answer.replace('major', 'critical'), 'critical')?.passed, false)
+})
+
+test('one shared baseline control prevents dispatch when the requested fix already passes', async (t) => {
+  const { engine, source, input, fake } = setup(t)
+  writeFileSync(join(source, 'answer.txt'), '42\n')
+  git(source, ['add', 'answer.txt'])
+  git(source, ['commit', '-qm', 'already fixed'])
+  const id = engine.start({ ...input, key: 'new' })
+  const result = await engine.run(id)
+  assert.equal(result.status, 'complete')
+  assert.deepEqual(
+    result.candidates.map((c) => c.reason),
+    ['baseline_failed', 'baseline_failed'],
+  )
+  assert.equal(fake.calls.length, 0)
+  engine.close()
 })

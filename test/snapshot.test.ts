@@ -9,6 +9,11 @@ import { fixture } from './fixture.ts'
 test('anonymous Git snapshot includes all six change types and rejects stale evidence', (t) => {
   const { source, base, vault } = fixture(t)
   vault.init(source)
+  assert.throws(
+    () =>
+      verify(vault, null, { script: 'invalid', timeoutMs: 2000, source: "throw Error('broken suite')" }),
+    /SUITE_ERROR/,
+  )
   const w = vault.checkout('X')
   const file = (name: string) => join(w, name)
   assert.throws(() => vault.seal('X'), /EMPTY_CHANGE/)

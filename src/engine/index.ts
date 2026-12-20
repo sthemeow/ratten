@@ -22,7 +22,9 @@ function snapshot(run: Run, lane: string): Snapshot {
 }
 function eligible(run: Run, lane: string, vault: Vault) {
   const s = snapshot(run, lane)
-  const proof = run.plan.steps.filter((st) => st.lane === lane && st.kind !== 'report')
+  const proof = run.plan.steps.filter(
+    (st) => st.kind === 'baseline' || (st.lane === lane && st.kind !== 'report'),
+  )
   for (const step of proof) {
     const row = run.rows.find((r) => r.id === step.id)
     const b = row?.result.binding
@@ -39,7 +41,7 @@ function eligible(run: Run, lane: string, vault: Vault) {
       b.model !== (step.actor?.model ?? null)
     )
       throw new Failure('mismatch')
-    if (step.kind === 'write' || step.kind === 'seal') continue
+    if (step.kind === 'baseline' || step.kind === 'write' || step.kind === 'seal') continue
     if (
       row.result.head !== s.head ||
       row.result.tree !== s.tree ||
@@ -163,8 +165,17 @@ export class Engine {
     try {
       let result: Result = { code: 'ok' }
       switch (step.kind) {
+        case 'baseline': {
+          try {
+            vault.init(run.plan.repo)
+            const passed = verify(vault, null, run.plan.suite)
+            if (passed !== (run.plan.suite.baseline === 'pass')) throw Error('UNEXPECTED_BASELINE')
+          } catch {
+            throw new Failure('baseline_failed')
+          }
+          break
+        }
         case 'write':
-          vault.init(run.plan.repo)
           await this.session(job, vault.checkout(step.lane), c.signal)
           break
         case 'seal':
