@@ -1,0 +1,17 @@
+# Non-routable fixture identities. Only used by the local demo.
+server: 00000000-0000-4000-8000-000000000001
+self: 00000000-0000-4000-8000-000000000002
+handle: Racer
+rooms:
+  - id: 00000000-0000-4000-8000-000000000003
+    target: "#arena:12345678"
+    senders:
+      - {type: agent, id: 00000000-0000-4000-8000-000000000004}
+      - {type: human, id: 00000000-0000-4000-8000-000000000005}
+    pickers: [00000000-0000-4000-8000-000000000005]
+    repositories: [demo]
+repositories:
+  demo:
+    repo: ./fixture
+    config: ./examples
+    protectedPaths: [validation]

@@ -1,17 +1,44 @@
-# Racer R0
+# Racer R1
 
-TypeScript 离线引擎。适用于可信的本机小型 Git 样例。使用真实 Git、SQLite 和本地测试进程。FakeOrca 固定写入内容为 42 的 answer.txt 并返回模拟审核结果。两位模拟作者可以产出同一棵树，各自的测试与审核证据仍独立。所有结果标为模拟，不能用来证明真实模型身份、隔离或代码质量。没有 Raft 客户端、Orca 调用、模型流量、推送或发布动作。
+TypeScript 离线引擎。适用于可信的本机小型 Git 样例。使用真实 Git、SQLite 和本地测试进程。FakeOrca 固定写入内容为 42 的 answer.txt 并返回模拟审核结果。两位模拟作者可以产出同一棵树，各自的测试与审核证据仍独立。所有结果标为模拟，不能用来证明真实模型身份、隔离或代码质量。Raft 入口已接 SDK 接口，默认示例只在内存通信。没有真实 Orca 调用、模型流量、推送或发布动作。
 
 ## 复跑
 
 Linux、Node.js 24.12+ 和 Git。已测 Node 24.22.3。首次安装依赖需要 npm 源或已有缓存，之后测试和示例都在本机完成。收到 bundle 时先在空目录旁执行以下命令。
 
 ```sh
-git clone racer-r0.bundle racer
+git clone racer-r1.bundle racer
 cd racer
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
+npm run demo:raft
 ```
+
+## Raft 入口
+
+`npm run demo:raft` 用 FakeRaft、FakeOrca 和临时 Git 仓库运行一次完整示例。模拟 agent 提交预览、带摘要执行，再由获准的人选择、导出和检查补丁。无需配置身份或访问服务器。成员与仓库映射样例见 [examples/raft.yaml](examples/raft.yaml)。
+
+| 单行消息 | 规则 |
+| --- | --- |
+| `@Racer plan v1 repo=demo` | 本消息带唯一的任务单附件，内容见 [examples/request.yaml](examples/request.yaml)。返回完整计划编号和摘要 |
+| `@Racer run v1 plan=<UUID> expected=<64位小写摘要>` | 无附件，原发起人在原会话使用。预览 15 分钟有效，启动时重算摘要，漂移即拒绝。同一预览仅对应一轮 |
+| `@Racer run v1 repo=demo key=trial_1` | 单步启动只对人开放，带同样的唯一任务单。key 可省，默认以完整消息 UUID 去重 |
+| `@Racer status run=<UUID>` 与 `@Racer cancel run=<UUID>` | 查看状态或取消。接收新提醒后最迟在当前批次结束时处理取消 |
+| `@Racer pick run=<UUID> candidate=1` | 仅允许指定人类。首个有效选择绑定编号和已验补丁摘要。重复选择同一份幂等，换选拒绝。没有写仓库权限 |
+| `@Racer report run=<UUID>` 与 `@Racer export run=<UUID> candidate=1` | 返回固定模板报告附件或当前仍合格的补丁附件。完成时自动附报告 |
+
+- 上表的占位符应换成真实值。命令只认完整一行、固定空格和大小写。只接收带原生直接提及的指定频道或线程，核对真实服务器 ID、成员 ID、发送者类型、会话 ID 和目标字符串。忽略自己、系统、委托、编辑、引用、转发和生成视图。缺少关键字段拒绝。任务单上限 64 KiB，只读绑定附件，不扫描正文或附件寻找命令。
+- 只对获准的发起人和该会话的指定人类开放已有任务，发起人也须仍在名单。agent 还必须走两步预览。这约束单条消息的影响，无法证明获准 agent 的两条有效命令均出于人类意图。测试与模型输出不会进入命令解析器。回帖正文无提及、频道引用、错误原文或用户输入。
+- 保护规则冻结到计划并在封存时检查新增、删除、改名两侧及权限变化。默认保护 CI、测试和验收脚本等，详见 src/plan 和 src/seal。可在每个仓库的 protectedPaths 增加相对文件或目录路径。触发后标为 manual_review，不能选取或导出。默认规则无法覆盖每个仓库的自定义测试入口。
+- 白名单既授权成员操作，也表示该会话全体读者已获准接收指定仓库的内容。仅用于专用频道，线程继承父频道可见性。配置应由控制端独占并原子替换，使用固定绝对路径。投递前重新检查名单和会话映射，撤权时取消后续调度、丢弃待发消息。已送达的内容无法追回。
+
+### 适配与恢复
+
+`src/raft/member.ts` 导出 member({ state, policyFile, raft, engine })。传入受信状态目录、策略文件、RaftPort 和 RaceEngine 接口。sync() 执行一次，serve(signal) 监听并合并唤醒、每 30 秒补查收件箱。关闭前中止信号、等待 serve 返回，再调用 close() 并由调用方关闭引擎。每个成员只运行一个消费者。收件记录和引擎状态必须一起保管、恢复，不能让别的客户端代读该成员的收件箱。
+
+- 入口只从 inbox.check 的 cursor 模式取命令。游标与原始命令、完整 UUID、会话、发送者和时间在 SQLite 同一事务提交。下一次请求才带已存 since。重启后补处理未完成项，唤醒本身不能触发命令。
+- 发送前持久化受控回复、附件和发送键。丢回执重用同一发送键和已登记附件 ID。上传成功但未保存 ID 时重试可能产生未引用附件。服务端要求补读时保留待发项，不强制绕过。状态按 raft-agent-status.v1 使用 activity 接口发送 online、working、error。
+- src/raft/sdk.ts 提供 SdkRaft({ serverUrl, credential })，使用固定版本的 @botiverse/raft-sdk/agent。状态上报单独走同源 HTTPS。没有默认读取运行环境中的密钥，也没有自动启动真实成员的脚本。真实 SDK 仅通过注入内存 HTTP 响应验证。接入前需在获批环境验证原始 ID 与 personal_mention、游标重投、发送被暂缓后的恢复、频道绑定、撤权和附件权限。SDK 按名字发送，最终检查与服务端写入仍是两次操作，运行期间不要重命名或重用会话名称。
 
 ## 两写互审
 
@@ -47,7 +74,7 @@ node src/cli/main.ts cancel --state <state-dir> --id <run-id>
 
 ## 免改代码配置
 
-- models.yaml 定义模型、家族、工具、推理强度和别名。按规范型号和家族检查自审。R0 要求每条审核边跨家族。
+- models.yaml 定义模型、家族、工具、推理强度和别名。按规范型号和家族检查自审。R1 要求每条审核边跨家族。
 - workflows/*.yaml 声明席位、审核人、依赖、阻断级别、格式重试和限额。把 review 的依赖从 [test] 改为 [seal] 允许测试与审核并行就绪。report 要求两者都完成。jobs 预算按每位作者一次加每位审核者最坏发送次数计。初次任务与重格式化都计入，继续等待原请求不计。parallel 限制并发领取数，本地 Git 和测试调用同步执行。
 - 单次 request.overrides 仅允许工作流 allow 注册的字段。示例只开放 formatRetries。可选的 lanes 和 suite 覆盖也必须通过完整校验。不能从请求传命令。
 - templates/*.md 是冻结的指令正文。suites.yaml 引用可信 suites/*.mjs 单文件测试。测试以还原目录为 cwd，允许使用 Node 内置模块，无外部依赖。退出码 0 通过、1 不通过。未捕获异常、其他退出码和超时视为执行错误。baseline 缺省应通过，本例明确为 fail，要求先复现缺失答案，再验证修复。
@@ -64,10 +91,10 @@ node src/cli/main.ts cancel --state <state-dir> --id <run-id>
 | src/seal、src/verify | 确认停止后重建临时索引，匿名提交仅以冻结基线为父。独立还原补丁并校验树，在不同副本测试和只读审核。导出按同一份补丁和相同树校验 |
 | src/review、src/report | 严格结构化审核与固定模板报告。正文只含运行编号、状态、原因枚举和计数。失败不会丢掉另一条候选记录 |
 
-先落库操作意图，再调用执行器。按租约轮次拒收过期结果。重启后可在步骤边界继续。已发意图缺回执或活跃步骤租约过期均保守记为 unknown，不自动重派。仍有有效租约时 run 可能返回 running，租约到期后再次 run --id 驱动收尾。R0 没有后台守护进程，真实端的主动对账与停止确认需要后续适配。
+先落库操作意图，再调用执行器。按租约轮次拒收过期结果。重启后可在步骤边界继续。已发意图缺回执或活跃步骤租约过期均保守记为 unknown，不自动重派。仍有有效租约时 run 可能返回 running，租约到期后再次 run --id 驱动收尾。本地 CLI 没有后台守护进程，真实端的主动对账与停止确认需要后续适配。
 
-R0 从 Git 原始 blob 按字节恢复基线、写手、测试和审核副本，不执行 .gitattributes 声明的换行或过滤转换。每个席位独立保存 refs/racer/<lane>。
+R1 从 Git 原始 blob 按字节恢复基线、写手、测试和审核副本，不执行 .gitattributes 声明的换行或过滤转换。每个席位独立保存 refs/racer/<lane>。
 
-R0 只支持本机可信输入，状态目录由控制程序独占。只支持 UTF-8 文件名。普通文件树上限 2000 文件和 16 MiB，拒绝软链、硬链、子模块、嵌套仓库、node_modules 和常见 .env 文件。只读权限和 Node 权限参数不能提供跨用户或网络隔离，也不能识别任意秘密。不要使用生产仓库、真实凭据或不可信配置。示例状态保留在输出目录，复核后可清理。
+R1 只支持本机可信输入，状态目录由控制程序独占。只支持 UTF-8 文件名。普通文件树上限 2000 文件和 16 MiB，拒绝软链、硬链、子模块、嵌套仓库、node_modules 和常见 .env 文件。只读权限和 Node 权限参数不能提供跨用户或网络隔离，也不能识别任意秘密。不要使用生产仓库、真实凭据或不可信配置。示例状态保留在输出目录，复核后可清理。
 
 测试在 test/ 下。check 覆盖编译拒绝和摘要，snapshot 覆盖六类 Git 变化，replay 覆盖 16 个并发请求和过期租约，structure 覆盖两种完成顺序、双故障、取消、证据错配与模拟消息重投，cli 通过独立进程运行六个命令。

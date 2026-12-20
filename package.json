@@ -13,7 +13,8 @@
     "racer": "node src/cli/main.ts",
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
-    "check": "npm run typecheck && npm test"
+    "check": "npm run typecheck && npm test",
+    "demo:raft": "node src/cli/raft-demo.ts"
   },
   "dependencies": {
     "@botiverse/raft-sdk": "0.42.0",
