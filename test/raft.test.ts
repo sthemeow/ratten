@@ -11,7 +11,8 @@ import { Bridge } from '../src/raft/index.ts'
 import { FakeRaft } from '../src/raft/fake.ts'
 import { policySchema, type Envelope, type Policy } from '../src/raft/port.ts'
 
-function setup(t: TestContext) {
+import { HostQueue, type Limits } from '../src/service/queue.ts'
+function setup(t: TestContext, limits?: Limits) {
   const { source, root } = fixture(t)
   const identity = { server: id(), self: id(), handle: 'Racer' }
   const user = { id: id(), type: 'human' as const },
@@ -37,15 +38,21 @@ function setup(t: TestContext) {
   const file = join(root, 'mail.db')
   let clock = Date.now(),
     seq = 0
-  const create = () => new Bridge({ engine, raft, file, policy: () => policy, now: () => clock })
+  let admission: HostQueue | undefined
+  const create = () => {
+    admission = limits ? new HostQueue(root, identity.self, limits) : undefined
+    return new Bridge({ engine, raft, file, admission, policy: () => policy, now: () => clock })
+  }
   let bridge = create()
   const restart = () => {
     bridge.close()
+    admission?.close()
     bridge = create()
     return bridge
   }
   t.after(() => {
     bridge.close()
+    admission?.close()
     engine.close()
   })
   const task = id()
@@ -474,4 +481,78 @@ test('invalid protected path segments and oversized metadata rejected before dow
     policy.repositories.demo.protectedPaths = [bad]
     assert.equal(policySchema.safeParse(policy).success, false)
   }
+})
+test('host queue serializes admission across identities with stable FIFO ranks, survives reopen and locks duplicate owners', (t) => {
+  const { root } = fixture(t)
+  const limits = { runs: 2, sessions: 3 }
+  const a = new HostQueue(root, 'a', limits),
+    b = new HostQueue(root, 'b', limits)
+  assert.throws(() => new HostQueue(root, 'a', limits), /IDENTITY_BUSY/)
+  assert.equal(a.enter('1').capacity, 2)
+  assert.equal(b.enter('2').capacity, 1)
+  assert.throws(() => new HostQueue(root, 'c', { runs: 3, sessions: 4 }), /HOST_POLICY_MISMATCH/)
+  assert.equal(b.enter('3').position, 1)
+  assert.equal(a.enter('4').position, 2)
+  b.close()
+  const next = new HostQueue(root, 'b', limits)
+  assert.equal(next.enter('2').capacity, 1)
+  assert.equal(next.enter('3').position, 1)
+  a.finish('1')
+  assert.equal(a.enter('4').position, 1)
+  assert.equal(next.enter('3').capacity, 2)
+  assert.throws(() => next.enter('4'), /OWNER_MISMATCH/)
+  a.close()
+  next.close()
+})
+test('three races share two active slots with truly overlapping model calls and bounded sessions', async (t) => {
+  const { run, raft, bridge, executor } = setup(t, { runs: 2, sessions: 2 })
+  let live = 0,
+    peak = 0
+  const start = executor.launch.bind(executor),
+    stop = executor.stop.bind(executor)
+  executor.launch = async (job) => {
+    peak = Math.max(peak, ++live)
+    await new Promise((resolve) => setTimeout(resolve, 10))
+    return start(job)
+  }
+  executor.stop = async (h) => {
+    await stop(h)
+    live--
+  }
+  run()
+  run()
+  run()
+  await bridge.sync()
+  assert.equal(peak, 2)
+  assert.equal(live, 0)
+  assert.equal(raft.posts.filter((p) => p.content.endsWith(' accepted')).length, 2)
+  assert.equal(raft.posts.filter((p) => p.content.endsWith(' queued position=1')).length, 1)
+  assert.equal(raft.posts.filter((p) => p.content.endsWith(' complete eligible=2')).length, 3)
+})
+test('queued cancellations and status survive restart without charging the run deadline or launching work', async (t) => {
+  const { run, send, raft, bridge, executor, engine, restart } = setup(t, { runs: 1, sessions: 2 })
+  run()
+  run()
+  run()
+  const post = raft.post.bind(raft)
+  let waiting = ''
+  raft.post = async (p) => {
+    if (p.content.endsWith('position=2')) {
+      waiting = p.content.split(' ')[1]
+      throw Error('CRASH')
+    }
+    return post(p)
+  }
+  await assert.rejects(bridge.sync(), /CRASH/)
+  assert.equal(engine.store.get(waiting).deadline, 0)
+  const cancel = raft.posts.find((p) => p.content.endsWith('position=1'))!.content.split(' ')[1]
+  send('cancel run=' + cancel)
+  send('status run=' + waiting)
+  raft.post = post
+  await restart().sync()
+  assert.equal(engine.status(cancel).outcome, 'cancelled')
+  assert.equal(engine.store.get(cancel).deadline, 0)
+  assert.ok(raft.posts.some((p) => p.content === 'Racer ' + waiting + ' queued position=1'))
+  assert.equal(engine.status(waiting).eligible, 2)
+  assert.equal(executor.calls.filter((c) => c.op === 'launch').length, 8)
 })

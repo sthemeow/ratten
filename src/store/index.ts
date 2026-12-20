@@ -72,6 +72,7 @@ export class Store {
     key: string,
     input: unknown,
     make: () => { plan: Plan; plan_sha256: string },
+    queued = false,
   ) {
     if (!principal.trim() || !key.trim()) throw Error('MISSING_KEY')
     const hash = sha(canonical(input))
@@ -89,7 +90,15 @@ export class Store {
       if (sha(json) !== plan_sha256) throw Error('PLAN_CHANGED')
       this.db
         .prepare("INSERT INTO run VALUES (?,?,?,?,?,?,'running',?)")
-        .run(id, principal, key, hash, json, plan_sha256, this.clock() + plan.workflow.limits.runMs)
+        .run(
+          id,
+          principal,
+          key,
+          hash,
+          json,
+          plan_sha256,
+          queued ? 0 : this.clock() + plan.workflow.limits.runMs,
+        )
       const insert = this.db.prepare("INSERT INTO step(run,id,status) VALUES(?,?,'pending')")
       for (const step of plan.steps) insert.run(id, step.id)
       return id
@@ -160,12 +169,17 @@ export class Store {
       )
     }
   }
-  claim(id: string): { lease: Lease; step: Step; run: Run } | null {
+  claim(id: string, allowModel = true): { lease: Lease; step: Step; run: Run } | null {
     return this.tx(() => {
       const now = this.clock()
       this.recover(id, now)
       const run = this.read(id)
       if (run.status !== 'running') return null
+      // A durable waiting job starts its clock at the first admitted claim.
+      if (!run.deadline) {
+        run.deadline = now + run.plan.workflow.limits.runMs
+        this.db.prepare('UPDATE run SET deadline=? WHERE id=?').run(run.deadline, id)
+      }
       if (now >= run.deadline) {
         this.abort(id, 'expired')
         return null
@@ -173,6 +187,7 @@ export class Store {
       const active = run.rows.filter((r) => r.status === 'active').length
       if (active >= run.plan.workflow.limits.parallel) return null
       const rows = new Map(run.rows.map((r) => [r.id, r]))
+      let delayed = false
       for (const step of run.plan.steps) {
         const row = rows.get(step.id)!
         if (row.status !== 'pending') continue
@@ -185,6 +200,10 @@ export class Store {
             .run('{"code":"prerequisite"}', id, step.id)
           continue
         }
+        if (!allowModel && step.actor) {
+          delayed = true
+          continue
+        }
         const epoch = Number(
           this.db
             .prepare("INSERT INTO attempt(run,step,at,status) VALUES(?,?,?,'active')")
@@ -195,7 +214,7 @@ export class Store {
         this.db.prepare('INSERT INTO lease VALUES(?,?,?,?)').run(id, step.id, epoch, until)
         return { run, step, lease: { run: id, step: step.id, epoch, until } }
       }
-      if (!active) this.db.prepare("UPDATE run SET status='complete' WHERE id=?").run(id)
+      if (!active && !delayed) this.db.prepare("UPDATE run SET status='complete' WHERE id=?").run(id)
       return null
     })
   }

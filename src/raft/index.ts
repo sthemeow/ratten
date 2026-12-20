@@ -13,7 +13,13 @@ import {
   type RaftPort,
 } from './port.ts'
 
+export interface Admission {
+  enter(id: string): { position: number; capacity: number }
+  finish(id: string): void
+}
 type Options = {
+  admission?: Admission
+  health?: (state: 'ok' | 'error') => void
   file: string
   raft: RaftPort
   engine: RaceEngine
@@ -36,6 +42,7 @@ export class Bridge {
   private chain = Promise.resolve()
   private identity
   private dirty = false
+  private signal?: AbortSignal
   constructor(options: Options) {
     this.options = options
     const { server, self, handle } = policySchema.parse(options.policy())
@@ -135,11 +142,16 @@ export class Bridge {
         const s = engine.status(r.id)
         if (cmd.op === 'cancel') {
           const state = engine.cancel(r.id)
+          if (!state.unconfirmed_stops) this.options.admission?.finish(r.id)
           return reply('Racer ' + r.id + ' ' + state.status)
         }
         if (cmd.op === 'status' || cmd.op === 'report') {
+          const position = s.outcome === null ? this.options.admission?.enter(r.id).position : 0
           return reply(
-            'Racer ' + r.id + ' ' + s.status + ' eligible=' + s.eligible,
+            'Racer ' +
+              r.id +
+              ' ' +
+              (position ? 'queued position=' + position : s.status + ' eligible=' + s.eligible),
             cmd.op === 'report' ? report(engine, r.id) : undefined,
           )
         }
@@ -202,35 +214,62 @@ export class Bridge {
     const key = cmd.op === 'resume' ? 'plan/' + cmd.plan : cmd.key ? 'key/' + cmd.key : 'message/' + m.id
     let id: string
     try {
-      id = engine.start({ ...input, key, principal, expected: saved?.hash })
+      id = engine.start({
+        ...input,
+        key,
+        principal,
+        expected: saved?.hash,
+        queued: !!this.options.admission,
+      })
     } catch (e) {
       if (isDatabaseError(e)) throw e
       return reject()
     }
     db.bind({ id, m, alias, repository: sha(canonical(repo)) })
-    finish({ m, race: id, content: 'Racer ' + id + ' accepted' })
+    const position = this.options.admission?.enter(id).position
+    finish({
+      m,
+      race: id,
+      content: 'Racer ' + id + (position ? ' queued position=' + position : ' accepted'),
+    })
   }
   private async advance() {
-    const { engine, raft } = this.options
-    let progress = false
-    for (const r of this.journal.pending('races')) {
-      if (!this.allowed(r.m, r) || !(await raft.writable(r.m))) {
-        engine.cancel(r.id)
+    const { engine, raft, admission } = this.options
+    if (this.signal?.aborted) return false
+    const pending = this.journal.pending('races')
+    const runOne = async (r: Race) => {
+      const valid = () => this.allowed(r.m, r)
+      if (!valid() || !(await raft.writable(r.m)) || !valid()) {
+        const stopped = engine.cancel(r.id)
+        if (!stopped.unconfirmed_stops) admission?.finish(r.id)
         this.journal.finish('races', r.id)
-        continue
+        return true
       }
-      if (!this.allowed(r.m, r)) continue
-      if (await engine.tick(r.id)) progress = true
+      const limit = admission?.enter(r.id)
+      if (limit?.position || this.signal?.aborted) return false
+      const progress = limit?.capacity === 0 ? 0 : await engine.tick(r.id, limit?.capacity)
       const s = engine.status(r.id)
-      if (s.outcome !== null)
-        this.journal.finish('races', r.id, {
-          m: r.m,
-          race: r.id,
-          content: 'Racer ' + r.id + ' ' + s.status + ' eligible=' + s.eligible,
-          file: report(engine, r.id),
-        })
+      if (s.outcome === null) return !!progress
+      if (!s.unconfirmed_stops) admission?.finish(r.id)
+      this.journal.finish('races', r.id, {
+        m: r.m,
+        race: r.id,
+        content: 'Racer ' + r.id + ' ' + s.status + ' eligible=' + s.eligible,
+        file: report(engine, r.id),
+      })
+      return true
     }
-    return progress
+    if (!admission) {
+      let progress = false
+      for (const r of pending) if (await runOne(r)) progress = true
+      return progress
+    }
+    // Admission runs before network waits so arrival order is independent
+    // of the time taken by permission checks. Always join all active jobs.
+    const admitted = pending.filter((r) => !admission.enter(r.id).position)
+    const results = await Promise.allSettled(admitted.map(runOne))
+    for (const result of results) if (result.status === 'rejected') throw result.reason
+    return results.some((r) => r.status === 'fulfilled' && r.value)
   }
   private async flush(deferred: Set<string>) {
     const { raft } = this.options
@@ -327,6 +366,7 @@ export class Bridge {
     return next
   }
   async serve(signal: AbortSignal) {
+    this.signal = signal
     if (signal.aborted) return
     // Coalesce duplicate wakes while leaving a trailing pull. The periodic
     // pull covers a late inbox row, a lost wake, or an outstanding lease.
@@ -340,7 +380,9 @@ export class Bridge {
         return
       }
       active = this.sync()
+        .then(() => this.options.health?.('ok'))
         .catch(() => {
+          this.options.health?.('error')
           /* error status reported, retry on next pull */
         })
         .finally(() => {

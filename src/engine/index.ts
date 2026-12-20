@@ -11,7 +11,7 @@ import { Store, type Lease, type Run, type Result } from '../store/index.ts'
 import { verify } from '../verify/index.ts'
 
 type Input = { repo: string; config: string; request: unknown; protectedPaths?: string[] }
-type Start = Input & { key: string; principal: string; expected?: string }
+type Start = Input & { key: string; principal: string; expected?: string; queued?: boolean }
 type Claim = { lease: Lease; step: Step; run: Run }
 function snapshot(run: Run, lane: string): Snapshot {
   const row = run.rows.find((r) => r.id === lane + '.seal')
@@ -92,12 +92,18 @@ export class Engine {
       expected: input.expected ?? null,
       protectedPaths: input.protectedPaths ?? [],
     }
-    return this.store.start(input.principal, input.key, binding, () => {
-      const built = preview(input)
-      if (input.expected !== undefined && built.plan_sha256 !== input.expected)
-        throw Error('PLAN_CHANGED')
-      return built
-    })
+    return this.store.start(
+      input.principal,
+      input.key,
+      binding,
+      () => {
+        const built = preview(input)
+        if (input.expected !== undefined && built.plan_sha256 !== input.expected)
+          throw Error('PLAN_CHANGED')
+        return built
+      },
+      input.queued,
+    )
   }
   private checked(id: string) {
     const run = this.store.get(id)
@@ -142,14 +148,16 @@ export class Engine {
     return eligible(run, lane, this.vault(run))
   }
   // One bounded batch. A restarting caller reads the stored graph, never recompiles.
-  async tick(id: string) {
+  async tick(id: string, sessionCap = Infinity) {
     const work: Claim[] = []
     const run = this.store.get(id)
     if (run.status !== 'running') return 0
     const vault = this.vault(run)
+    let free = sessionCap - run.stopPending
     for (let i = 0; i < run.plan.workflow.limits.parallel; i++) {
-      const job = this.store.claim(id)
+      const job = this.store.claim(id, free > 0)
       if (!job) break
+      if (job.step.actor) free--
       work.push(job)
     }
     await Promise.all(work.map((job) => this.execute(job, vault)))
