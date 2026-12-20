@@ -22,14 +22,25 @@ function snapshot(run: Run, lane: string): Snapshot {
 }
 function eligible(run: Run, lane: string, vault: Vault) {
   const s = snapshot(run, lane)
-  const proof = run.plan.steps.filter(
-    (st) => st.lane === lane && (st.kind === 'test' || st.kind === 'review'),
-  )
+  const proof = run.plan.steps.filter((st) => st.lane === lane && st.kind !== 'report')
   for (const step of proof) {
     const row = run.rows.find((r) => r.id === step.id)
+    const b = row?.result.binding
     if (
       !row ||
       row.status !== 'ok' ||
+      row.result.code !== 'ok' ||
+      !b ||
+      b.run !== run.id ||
+      b.plan !== run.plan_sha256 ||
+      b.step !== step.id ||
+      !row.epoch ||
+      b.epoch !== row.epoch ||
+      b.model !== (step.actor?.model ?? null)
+    )
+      throw new Failure('mismatch')
+    if (step.kind === 'write' || step.kind === 'seal') continue
+    if (
       row.result.head !== s.head ||
       row.result.tree !== s.tree ||
       row.result.patch !== s.patch ||
@@ -265,7 +276,7 @@ export class Engine {
       await exec.stop(handle).catch(() => {
         throw new Failure('stop_unknown', true)
       })
-      record('stopped', { session: handle.session })
+      this.store.confirmStop(lease, handle.session)
     }
   }
 }

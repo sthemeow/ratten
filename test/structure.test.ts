@@ -144,6 +144,7 @@ test('wait verdict and review structure both fail closed', () => {
     { outcome: 'failure' },
     { request: 'other' },
     { status: 'refused' },
+    { status: 'timed_out', blockedOn: 'question' },
     { status: 'fenced' },
     { status: 'unproven' },
     { session: undefined },
@@ -153,4 +154,37 @@ test('wait verdict and review structure both fail closed', () => {
   }
   assert.equal(review('{"verdict":"pass","findings":[],"message":"hello"}', 'major'), null)
   assert.equal(review('{}', 'critical'), null)
+})
+
+test('late stop may resolve a cancellation but never make a candidate eligible', async (t) => {
+  const { engine, id, fake } = setup(t, {}, 'solo')
+  const running = engine.tick(id)
+  assert.equal(engine.cancel(id).status, 'stop_pending')
+  await running
+  assert.equal(engine.status(id).status, 'cancelled')
+  assert.equal(engine.status(id).unconfirmed_stops, 0)
+  assert.equal(engine.status(id).eligible, 0)
+  assert.equal(fake.calls.length, 1)
+  engine.close()
+})
+test('same bytes cannot substitute evidence from a different lane, model or attempt', async (t) => {
+  const { engine, id, state } = setup(t)
+  assert.equal((await engine.run(id)).eligible, 2)
+  const db = new DatabaseSync(join(state, 'racer.db'))
+  const old = db.prepare("SELECT result FROM step WHERE id='X.review.0'").get()!.result as string
+  for (const [field, value] of Object.entries({
+    run: 'other',
+    plan: 'other',
+    step: 'Y.review.0',
+    epoch: 999,
+    model: 'alpha-1',
+  })) {
+    const result = JSON.parse(old)
+    result.binding[field] = value
+    db.prepare("UPDATE step SET result=? WHERE id='X.review.0'").run(JSON.stringify(result))
+    assert.equal(engine.status(id).eligible, 1, field)
+    assert.throws(() => engine.export(id, 1, join(state, 'invalid')), /mismatch/)
+  }
+  db.close()
+  engine.close()
 })

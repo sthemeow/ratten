@@ -44,7 +44,8 @@ export function summary(run: Run) {
   })
   return {
     run_id: run.id,
-    status: run.status,
+    status: run.status === 'cancelled' && run.stopPending ? 'stop_pending' : run.status,
+    unconfirmed_stops: run.stopPending,
     mode: 'offline_simulation',
     eligible: candidates.filter((c) => c.status === 'eligible').length,
     candidates,
@@ -55,7 +56,14 @@ export function render(run: Run) {
   const r = summary(run)
   if (!/^[0-9a-f-]{36}$/.test(r.run_id)) throw Error('INVALID_ID')
   return [
-    'Racer R0 (simulated) ' + r.run_id + ' ' + r.status + ' eligible=' + r.eligible,
+    'Racer R0 (simulated) ' +
+      r.run_id +
+      ' ' +
+      r.status +
+      ' unconfirmed_stops=' +
+      r.unconfirmed_stops +
+      ' eligible=' +
+      r.eligible,
     ...r.candidates.map(
       (c) =>
         'Candidate ' +

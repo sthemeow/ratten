@@ -10,8 +10,9 @@ export type Result = {
   patch?: string
   base?: string
   issues?: number
+  binding?: { run: string; plan: string; step: string; epoch: number; model: string | null }
 }
-export type Row = { id: string; status: Outcome | 'pending' | 'active'; result: Result }
+export type Row = { epoch?: number; id: string; status: Outcome | 'pending' | 'active'; result: Result }
 export type Run = {
   id: string
   plan: Plan
@@ -19,6 +20,7 @@ export type Run = {
   status: 'running' | 'cancelled' | 'complete' | 'expired'
   deadline: number
   rows: Row[]
+  stopPending: number
 }
 export type Lease = { run: string; step: string; epoch: number; until: number }
 
@@ -97,10 +99,15 @@ export class Store {
     if (!r) throw Error('NO_RUN')
     if (sha(String(r.plan)) !== r.plan_sha256) throw Error('PLAN_CHANGED')
     const rows = this.db
-      .prepare('SELECT * FROM step WHERE run=? ORDER BY rowid')
+      .prepare(
+        `SELECT step.*, (SELECT MAX(a.epoch) FROM attempt a
+       WHERE a.run=step.run AND a.step=step.id AND a.status='ok') AS epoch
+       FROM step WHERE run=? ORDER BY rowid`,
+      )
       .all(id)
       .map((s) => ({
         id: String(s.id),
+        epoch: s.epoch == null ? undefined : Number(s.epoch),
         status: s.status as Row['status'],
         result: JSON.parse(String(s.result)) as Result,
       }))
@@ -108,6 +115,15 @@ export class Store {
       id,
       status: r.status as Run['status'],
       deadline: Number(r.deadline),
+      stopPending: Number(
+        this.db
+          .prepare(
+            `SELECT COUNT(*) AS n FROM attempt a WHERE a.run=?
+        AND EXISTS (SELECT 1 FROM receipt WHERE epoch=a.epoch AND operation='launch.intent')
+        AND NOT EXISTS (SELECT 1 FROM receipt WHERE epoch=a.epoch AND operation='stopped')`,
+          )
+          .get(id)!.n,
+      ),
       plan: freeze(JSON.parse(String(r.plan))),
       plan_sha256: String(r.plan_sha256),
       rows,
@@ -195,6 +211,20 @@ export class Store {
         .run(l.epoch, op, canonical(data))
     })
   }
+  // Only a stop acknowledgement may outlive cancellation. It cannot complete a step.
+  confirmStop(l: Lease, session: string) {
+    this.tx(() => {
+      const change = this.db
+        .prepare(
+          `INSERT INTO receipt(epoch,operation,payload)
+        SELECT epoch,'stopped',? FROM attempt WHERE epoch=? AND run=? AND step=?
+        AND EXISTS (SELECT 1 FROM receipt WHERE epoch=? AND operation='launch.intent')
+        AND NOT EXISTS (SELECT 1 FROM receipt WHERE epoch=? AND operation='stopped')`,
+        )
+        .run(canonical({ session }), l.epoch, l.run, l.step, l.epoch, l.epoch)
+      if (change.changes !== 1) throw Error('INVALID_STOP')
+    })
+  }
   private end(l: Lease, status: Outcome, result: Result) {
     this.db
       .prepare('UPDATE step SET status=?,result=? WHERE run=? AND id=?')
@@ -205,6 +235,20 @@ export class Store {
   finish(l: Lease, status: Outcome, result: Result) {
     return this.tx(() => {
       if (!this.current(l)) return false
+      if (status === 'ok') {
+        const run = this.read(l.run)
+        const step = run.plan.steps.find((s) => s.id === l.step)!
+        result = {
+          ...result,
+          binding: {
+            run: l.run,
+            step: l.step,
+            plan: run.plan_sha256,
+            epoch: l.epoch,
+            model: step.actor?.model ?? null,
+          },
+        }
+      }
       this.end(l, status, result)
       return true
     })
