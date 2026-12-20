@@ -1,3 +1,4 @@
+import { parseDocument } from 'yaml'
 import { z } from 'zod'
 const field = z.string().trim().min(1).max(4096)
 const schema = z.strictObject({
@@ -17,7 +18,11 @@ const schema = z.strictObject({
 export function review(text: string, block: 'major' | 'critical') {
   if (Buffer.byteLength(text) > 65536) return null
   try {
-    const { verdict, findings } = schema.parse(JSON.parse(text))
+    const value = JSON.parse(text)
+    // JSON.parse silently keeps the last verdict in a duplicate-key object.
+    const doc = parseDocument(text, { schema: 'json', uniqueKeys: true })
+    if (doc.errors.length || doc.warnings.length) return null
+    const { verdict, findings } = schema.parse(value)
     if (verdict === 'reject' && !findings.length) return null
     const blocked =
       verdict === 'reject' ||

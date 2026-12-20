@@ -188,3 +188,73 @@ test('same bytes cannot substitute evidence from a different lane, model or atte
   db.close()
   engine.close()
 })
+
+test('opposite completion orders give the same logical report for both success and double failure', async (t) => {
+  for (const faults of [{}, { 'write:alpha-1': 'timeout', 'review:alpha-1': 'malformed' }] as Record<
+    string,
+    Fault
+  >[]) {
+    const outputs = []
+    for (const slow of ['alpha-1', 'beta-1']) {
+      const { engine, id, fake } = setup(t, faults)
+      const send = fake.send.bind(fake)
+      const wait = fake.wait.bind(fake)
+      const models = new Map<string, string>()
+      const order: string[] = []
+      let release!: () => void
+      const fastDone = new Promise<void>((r) => {
+        release = r
+      })
+      fake.send = async (handle, ...args) => {
+        models.set(handle.session, handle.model)
+        return send(handle, ...args)
+      }
+      fake.wait = async (receipt, signal) => {
+        const model = models.get(receipt.session)!
+        if (model === slow) await fastDone
+        else release()
+        order.push(model)
+        return wait(receipt, signal)
+      }
+      const result = await engine.run(id)
+      assert.notEqual(order[0], slow)
+      assert.equal(order[1], slow)
+      outputs.push({
+        candidates: result.candidates,
+        steps: engine.store.get(id).rows.map((r) => [r.id, r.status, r.result.code]),
+      })
+      engine.close()
+    }
+    assert.deepEqual(outputs[0], outputs[1])
+  }
+})
+test('simulated Raft duplicate delivery and failed stop across engine restart', async (t) => {
+  const { engine, input, state, id, fake } = setup(t, {}, 'solo')
+  const deliver = (sender: string, messageId: string, request: unknown) =>
+    engine.start({ ...input, principal: sender, key: messageId, request })
+  assert.equal(deliver('local', 'abc', input.request), id)
+  assert.throws(() => deliver('local', 'abc', { ...input.request, base: 'main' }), /CONFLICT/)
+  fake.stop = async () => {
+    throw Error('@other #secret')
+  }
+  const result = await engine.run(id)
+  assert.equal(result.unconfirmed_stops, 1)
+  assert.equal(result.candidates[0].reason, 'stop_unknown')
+  assert.equal(result.eligible, 0)
+  engine.close()
+  const next = new FakeOrca()
+  const restarted = new Engine(state, next)
+  assert.deepEqual(await restarted.run(id), result)
+  assert.equal(next.calls.length, 0)
+  assert.doesNotMatch(restarted.report(id), /@|#|secret/)
+  restarted.close()
+})
+
+test('duplicate verdicts and contradictory critical findings cannot pass', () => {
+  assert.equal(review('{"verdict":"reject","verdict":"pass","findings":[]}', 'major'), null)
+  const finding = { path: 'file', severity: 'major', line: 1, reason: 'broken', reproduce: 'demo' }
+  const answer = JSON.stringify({ verdict: 'pass', findings: [finding] })
+  assert.equal(review(answer, 'major')?.passed, false)
+  assert.equal(review(answer, 'critical')?.passed, true)
+  assert.equal(review(answer.replace('major', 'critical'), 'critical')?.passed, false)
+})
