@@ -1,7 +1,19 @@
-import { mkdirSync, realpathSync, statSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import {
+  existsSync,
+  mkdirSync,
+  realpathSync,
+  statSync,
+  readFileSync,
+  renameSync,
+  writeFileSync,
+} from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Engine } from '../engine/index.ts'
+import { Remote } from '../orca/client.ts'
+import { uid } from '../orca/ipc.ts'
+import { catalog, yaml } from '../config/index.ts'
 import { FakeOrca } from '../executor/fake.ts'
 import { Bridge } from '../raft/index.ts'
 import { SdkRaft } from '../raft/sdk.ts'
@@ -44,20 +56,56 @@ export function healthy({ state }: Settings, now = Date.now()) {
 }
 
 export function preflight(s: Settings) {
-  if (s.cfg.executor.mode !== 'simulation') throw Error('ORCA_ADAPTER_UNAVAILABLE')
   return credential(s)
+}
+export async function execution(s: Settings) {
+  if (s.cfg.executor.mode === 'simulation') return new FakeOrca()
+  const peer = uid('orca-racer')
+  if (process.getuid!() !== uid('racer') || process.getuid!() === peer) throw Error('WRONG_USER')
+  const remote = await Remote.open(s.cfg.executor.address.slice('unix://'.length), peer)
+  const repos = Object.values(s.who.repositories)
+  if (!repos.length || !s.who.rooms.length) throw Error('BAD_CONFIG')
+  for (const repo of repos) {
+    const { models } = catalog.parse(yaml(readFileSync(join(repo.config, 'models.yaml'), 'utf8')))
+    if (!Object.keys(models).length || Object.values(models).some((m) => !remote.accepts(m)))
+      throw Error('MODEL_UNAVAILABLE')
+  }
+  return remote
 }
 export async function serve(s: Settings, signal: AbortSignal, transport?: RaftPort) {
   const token = preflight(s)
   const { root, state, owner, limits, policy } = s
   privateDir(root)
   privateDir(state)
-  const admission = new HostQueue(root, owner, limits)
+  const executor = await execution(s)
+  const sessions =
+    executor instanceof Remote ? Math.min(limits.sessions, executor.capacity) : limits.sessions
+  const admission = new HostQueue(root, owner, { ...limits, sessions })
   let engine: Engine | undefined, bridge: Bridge | undefined
   try {
+    // Never replay simulation inbox or outbox rows through a real executor.
+    const marker = join(state, 'executor-mode')
+    const mode = s.cfg.executor.mode
+    const prior = existsSync(marker) ? readFileSync(marker, 'utf8') : 'simulation'
+    if (prior !== mode && existsSync(join(state, 'inbox.db'))) {
+      const journal = new DatabaseSync(join(state, 'inbox.db'), { readOnly: true })
+      try {
+        for (const table of ['commands', 'races', 'outbox'])
+          if (journal.prepare('SELECT 1 FROM ' + table + ' WHERE done=0').get())
+            throw Error('MODE_CHANGED')
+        if (admission.occupied().length) throw Error('MODE_CHANGED')
+      } finally {
+        journal.close()
+      }
+    }
+    if (!existsSync(marker) || prior !== mode) {
+      const temp = marker + '.' + randomUUID()
+      writeFileSync(temp, mode, { flag: 'wx', mode: 0o600 })
+      renameSync(temp, marker)
+    }
     heartbeat(state, 'starting')
     const raft = transport ?? new SdkRaft({ serverUrl: s.cfg.origin, credential: token })
-    engine = new Engine(state, new FakeOrca())
+    engine = new Engine(state, executor)
     bridge = new Bridge({
       file: join(state, 'inbox.db'),
       admission,
@@ -65,7 +113,7 @@ export async function serve(s: Settings, signal: AbortSignal, transport?: RaftPo
       raft,
       policy,
       health: (status) => heartbeat(state, status),
-      simulation: true,
+      simulation: s.cfg.executor.mode === 'simulation',
     })
     await bridge.serve(signal)
     if (!signal.aborted) throw Error('STREAM_CLOSED')

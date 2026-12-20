@@ -84,7 +84,7 @@ test('profile/0600 credential selection rejects unsafe ownership surface and mis
   writeFileSync(key, login.apiKey + '\n', { mode: 0o600 })
   assert.equal(preflight(read()), login.apiKey)
   save(path, { ...cfg, executor: { mode: 'orca', address: 'unix:///srv/racer/ipc/worker.sock' } })
-  assert.throws(() => preflight(read()), /ORCA_ADAPTER_UNAVAILABLE/)
+  assert.equal(read().cfg.executor.mode, 'orca')
   for (const patch of [
     { origin: 'http://localhost' },
     { executor: { mode: 'orca', address: 'unix:///tmp/a.sock' } },
