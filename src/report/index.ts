@@ -1,0 +1,73 @@
+import type { Run } from '../store/index.ts'
+const safe = new Set([
+  'ok',
+  'model_failure',
+  'cancelled',
+  'unknown',
+  'timeout',
+  'lease_expired',
+  'unbound',
+  'unproven',
+  'receipt_lost',
+  'no_change',
+  'seal_failed',
+  'verification_failed',
+  'review_invalid',
+  'blocked',
+  'mismatch',
+  'internal',
+  'expired',
+  'prerequisite',
+  'executor_error',
+  'stop_unknown',
+  'not_structured',
+  'model_mismatch',
+  'working',
+  'snapshot_invalid',
+])
+export function summary(run: Run) {
+  const candidates = run.plan.matrix.map((m, i) => {
+    const rows = run.rows.filter((r) => r.id.startsWith(m.lane + '.'))
+    const done = rows.find((r) => r.id === m.lane + '.report')!
+    const failed = rows.find(
+      (r) => r.status === 'failed' || r.status === 'unknown' || r.status === 'cancelled',
+    )
+    const status = done.status === 'ok' ? 'eligible' : (failed?.status ?? 'working')
+    const reason = failed?.result.code ?? (status === 'eligible' ? 'ok' : 'working')
+    return {
+      candidate: i + 1,
+      status,
+      reason: safe.has(reason) ? reason : 'internal',
+      tests: rows.filter((r) => r.id.endsWith('.test') && r.status === 'ok').length,
+      reviews: rows.filter((r) => r.id.includes('.review.') && r.status === 'ok').length,
+    }
+  })
+  return {
+    run_id: run.id,
+    status: run.status,
+    mode: 'offline_simulation',
+    eligible: candidates.filter((c) => c.status === 'eligible').length,
+    candidates,
+  }
+}
+// No prompt, display name, free text, provider or repository strings in a chat body.
+export function render(run: Run) {
+  const r = summary(run)
+  if (!/^[0-9a-f-]{36}$/.test(r.run_id)) throw Error('INVALID_ID')
+  return [
+    'Racer R0 (simulated) ' + r.run_id + ' ' + r.status + ' eligible=' + r.eligible,
+    ...r.candidates.map(
+      (c) =>
+        'Candidate ' +
+        c.candidate +
+        ' ' +
+        c.status +
+        ' ' +
+        c.reason +
+        ' tests=' +
+        c.tests +
+        ' reviews=' +
+        c.reviews,
+    ),
+  ].join('\n')
+}

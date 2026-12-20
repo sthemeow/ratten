@@ -1,0 +1,256 @@
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
+import { requestSchema } from '../config/index.ts'
+import { Failure, validateWait, type Executor } from '../executor/index.ts'
+import { compile, canonical, type Step } from '../plan/index.ts'
+import { render, summary } from '../report/index.ts'
+import { review } from '../review/index.ts'
+import { Vault, removeCopy, resolveBase, type Snapshot } from '../seal/index.ts'
+import { Store, type Lease, type Run, type Result } from '../store/index.ts'
+import { verify } from '../verify/index.ts'
+
+type Input = { repo: string; config: string; request: unknown }
+type Start = Input & { key: string; principal: string; expected?: string }
+type Claim = { lease: Lease; step: Step; run: Run }
+function snapshot(run: Run, lane: string): Snapshot {
+  const row = run.rows.find((r) => r.id === lane + '.seal')
+  const s = row?.result
+  if (row?.status !== 'ok' || !s?.head || !s.tree || !s.patch || !s.base)
+    throw new Failure('snapshot_invalid')
+  return { head: s.head, tree: s.tree, patch: s.patch, base: s.base }
+}
+function eligible(run: Run, lane: string, vault: Vault) {
+  const s = snapshot(run, lane)
+  const proof = run.plan.steps.filter(
+    (st) => st.lane === lane && (st.kind === 'test' || st.kind === 'review'),
+  )
+  for (const step of proof) {
+    const row = run.rows.find((r) => r.id === step.id)
+    if (
+      !row ||
+      row.status !== 'ok' ||
+      row.result.head !== s.head ||
+      row.result.tree !== s.tree ||
+      row.result.patch !== s.patch ||
+      row.result.base !== s.base
+    )
+      throw new Failure('mismatch')
+  }
+  try {
+    return vault.check(s)
+  } catch {
+    throw new Failure('snapshot_invalid')
+  }
+}
+
+export function preview(input: Input) {
+  const request = requestSchema.parse(input.request)
+  const repo = resolve(input.repo)
+  return compile(input.config, request, repo, resolveBase(repo, request.base))
+}
+
+// Callers supply a principal from a trusted adapter. No chat/network code here.
+export class Engine {
+  private root: string
+  private executor: Executor
+  private controllers = new Map<string, Set<AbortController>>()
+  store: Store
+  constructor(root: string, executor: Executor) {
+    this.root = resolve(root)
+    mkdirSync(this.root, { recursive: true, mode: 0o700 })
+    this.store = new Store(join(this.root, 'racer.db'))
+    this.executor = executor
+  }
+  close() {
+    this.store.close()
+  }
+  private vault(run: Run) {
+    return new Vault(join(this.root, run.id), run.plan.base)
+  }
+  start(input: Start) {
+    const request = requestSchema.parse(input.request)
+    const binding = {
+      request,
+      repo: resolve(input.repo),
+      config: resolve(input.config),
+      expected: input.expected ?? null,
+    }
+    return this.store.start(input.principal, input.key, binding, () => {
+      const built = preview(input)
+      if (input.expected && built.plan_sha256 !== input.expected) throw Error('PLAN_CHANGED')
+      return built
+    })
+  }
+  status(id: string) {
+    return summary(this.store.get(id))
+  }
+  report(id: string) {
+    return render(this.store.get(id))
+  }
+  cancel(id: string) {
+    const run = this.store.cancel(id)
+    for (const controller of this.controllers.get(id) ?? []) controller.abort()
+    return summary(run)
+  }
+  export(id: string, candidate: number, path: string) {
+    const run = this.store.get(id)
+    const lane = run.plan.matrix[candidate - 1]?.lane
+    if (
+      run.status !== 'complete' ||
+      !lane ||
+      !run.rows.some((r) => r.id === lane + '.report' && r.status === 'ok')
+    )
+      throw Error('NOT_ELIGIBLE')
+    const patch = eligible(run, lane, this.vault(run))
+    writeFileSync(path, patch, { flag: 'wx', mode: 0o600 })
+  }
+  // One bounded batch. A restarting caller reads the stored graph, never recompiles.
+  async tick(id: string) {
+    const work: Claim[] = []
+    const run = this.store.get(id)
+    if (run.status !== 'running') return 0
+    const vault = this.vault(run)
+    vault.init(run.plan.repo)
+    for (let i = 0; i < run.plan.workflow.limits.parallel; i++) {
+      const job = this.store.claim(id)
+      if (!job) break
+      work.push(job)
+    }
+    await Promise.all(work.map((job) => this.execute(job, vault)))
+    return work.length
+  }
+  async run(id: string) {
+    while (await this.tick(id)) {
+      /* drain ready nodes */
+    }
+    return this.status(id)
+  }
+  private async execute(job: Claim, vault: Vault) {
+    const { lease, run, step } = job
+    const c = new AbortController()
+    const group = this.controllers.get(run.id) ?? new Set<AbortController>()
+    this.controllers.set(run.id, group)
+    group.add(c)
+    const monitor = setInterval(() => {
+      if (Date.now() >= lease.until || this.store.get(run.id).status !== 'running') c.abort()
+    }, 50)
+    try {
+      let result: Result = { code: 'ok' }
+      switch (step.kind) {
+        case 'write':
+          await this.session(job, vault.checkout(step.lane), c.signal)
+          break
+        case 'seal':
+          result = { code: 'ok', ...vault.seal(step.lane) }
+          break
+        case 'test': {
+          const s = snapshot(run, step.lane)
+          if (!verify(vault, s, run.plan.suite)) throw new Failure('verification_failed')
+          result = { code: 'ok', ...s }
+          break
+        }
+        case 'review': {
+          const s = snapshot(run, step.lane)
+          const dir = vault.copy(s, true)
+          try {
+            const issues = await this.session(job, dir, c.signal, vault.check(s))
+            if (vault.tree(dir) !== s.tree) throw new Failure('mismatch')
+            result = { code: 'ok', ...s, issues }
+          } finally {
+            removeCopy(dir)
+          }
+          break
+        }
+        case 'report':
+          if (
+            run.rows.some(
+              (r) => r.id.startsWith(step.lane + '.') && r.id !== step.id && r.status !== 'ok',
+            )
+          )
+            throw new Failure('prerequisite')
+          eligible(run, step.lane, vault)
+          break
+      }
+      this.store.finish(lease, 'ok', result)
+    } catch (e) {
+      const f =
+        e instanceof Failure
+          ? e
+          : new Failure(
+              e instanceof Error && e.message === 'EMPTY_CHANGE'
+                ? 'no_change'
+                : step.kind === 'seal'
+                  ? 'seal_failed'
+                  : step.kind === 'test'
+                    ? 'verification_failed'
+                    : 'internal',
+            )
+      this.store.finish(lease, f.unknown ? 'unknown' : 'failed', { code: f.message })
+    } finally {
+      clearInterval(monitor)
+      group.delete(c)
+      if (!group.size) this.controllers.delete(run.id)
+    }
+  }
+  private async session({ lease, step, run }: Claim, cwd: string, signal: AbortSignal, diff?: Buffer) {
+    const actor = step.actor!
+    const role = step.kind === 'write' ? 'write' : 'review'
+    const exec = this.executor
+    const record = (op: string, payload: unknown) => this.store.record(lease, op, payload)
+    record('launch.intent', { role })
+    const handle = await exec.launch({ actor, role, cwd, signal }).catch(() => {
+      throw new Failure('executor_error', true)
+    })
+    try {
+      if (handle.kind !== 'structured' || !handle.session) throw new Failure('not_structured')
+      if (handle.model !== actor.model || handle.family !== actor.family)
+        throw new Failure('model_mismatch')
+      record('launch', handle)
+      const plan = run.plan
+      const prompt = canonical({
+        instructions: plan.prompts[role],
+        task: plan.request.task,
+        patch: diff?.toString('base64') ?? null,
+      })
+      for (let turn = 0; turn <= plan.workflow.formatRetries; turn++) {
+        signal.throwIfAborted()
+        record('send.intent', { turn })
+        const r = await exec
+          .send(handle, turn === 0 ? prompt : 'Reformat your previous review as JSON only.', signal)
+          .catch(() => {
+            throw new Failure('receipt_lost', true)
+          })
+        if (r.session !== handle.session || !r.request) throw new Failure('unbound', true)
+        record('send', r)
+        while (true) {
+          signal.throwIfAborted()
+          const w = await exec.wait(r, signal)
+          if (validateWait(r, w)) {
+            record('wait', w)
+            break
+          }
+          await delay(10, undefined, { signal })
+        }
+        const answer = await exec.read(r, signal)
+        if (!answer.complete || answer.session !== r.session || answer.request !== r.request)
+          throw new Failure('unbound', true)
+        if (role === 'write') return 0
+        const parsed = review(answer.text, plan.workflow.blockOn)
+        if (!parsed) continue
+        record('verdict', parsed)
+        if (!parsed.passed) throw new Failure('blocked')
+        return parsed.issues
+      }
+      throw new Failure('review_invalid')
+    } catch (e) {
+      if (e instanceof Failure) throw e
+      throw new Failure('executor_error', true)
+    } finally {
+      await exec.stop(handle).catch(() => {
+        throw new Failure('stop_unknown', true)
+      })
+      record('stopped', { session: handle.session })
+    }
+  }
+}

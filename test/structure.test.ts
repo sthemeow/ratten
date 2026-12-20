@@ -1,0 +1,156 @@
+import { test, type TestContext } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync, cpSync } from 'node:fs'
+import { join } from 'node:path'
+import { tmpdir } from 'node:os'
+import { DatabaseSync } from 'node:sqlite'
+import { Engine, preview } from '../src/engine/index.ts'
+import { FakeOrca, type Fault } from '../src/executor/fake.ts'
+import { validateWait, type Wait } from '../src/executor/index.ts'
+import { git } from '../src/seal/index.ts'
+import { fixture } from './fixture.ts'
+import { review } from '../src/review/index.ts'
+
+function setup(t: TestContext, faults: Record<string, Fault> = {}, wf = 'race') {
+  const { source, root } = fixture(t)
+  const state = join(root, 'state')
+  const fake = new FakeOrca(faults)
+  const engine = new Engine(state, fake)
+  const input = {
+    principal: 'local',
+    key: 'abc',
+    config: 'examples',
+    repo: source,
+    request: {
+      workflow: wf,
+      base: 'HEAD',
+      task: { title: '@secret', objective: '#private', acceptance: ['@other'] },
+    },
+  }
+  const id = engine.start(input)
+  return { source, state, engine, input, fake, id, root }
+}
+
+test('two independent implementations, recover at a completed boundary, no re-dispatch, export verified tree', async (t) => {
+  const { source, state, engine, input, fake, id, root } = setup(t)
+  assert.equal(await engine.tick(id), 2)
+  engine.close()
+  git(source, ['commit', '--allow-empty', '-qm', 'base moved'])
+  const restarted = new Engine(state, fake)
+  assert.equal(restarted.start(input), id)
+  assert.notEqual(preview(input).plan_sha256, restarted.store.get(id).plan_sha256)
+  const r = await restarted.run(id)
+  assert.equal(r.eligible, 2)
+  assert.equal(fake.calls.filter((c) => c.op === 'launch').length, 4)
+  assert.equal((await restarted.run(id)).eligible, 2)
+  assert.equal(fake.calls.filter((c) => c.op === 'launch').length, 4)
+  assert.doesNotMatch(restarted.report(id), /@|#|secret|private/)
+  const out = join(root, 'export.patch')
+  restarted.export(id, 1, out)
+  const snap = restarted.store.get(id).rows.find((r) => r.id === 'X.seal')!.result
+  git(source, ['apply', '--index', '--binary', '-'], readFileSync(out))
+  assert.equal(git(source, ['write-tree']).toString().trim(), snap.tree)
+  writeFileSync(join(state, id, snap.patch + '.patch'), 'bad')
+  assert.throws(() => restarted.export(id, 1, out + '2'), /snapshot_invalid/)
+  restarted.close()
+})
+test('independent branch failures preserve report structure', async (t) => {
+  for (const faults of [
+    { 'write:alpha-1': 'timeout' },
+    { 'write:alpha-1': 'timeout', 'review:alpha-1': 'malformed' },
+  ] as Record<string, Fault>[]) {
+    const { engine, id, fake } = setup(t, faults)
+    const s = await engine.run(id)
+    assert.equal(s.eligible, Object.keys(faults).length === 1 ? 1 : 0)
+    assert.equal(s.candidates[0].reason, 'timeout')
+    assert.equal(s.candidates[1].reason, s.eligible ? 'ok' : 'review_invalid')
+    assert.equal(
+      fake.calls.filter((x) => x.role === 'review' && x.op === 'send').length,
+      s.eligible ? 1 : 2,
+    )
+    assert.ok(engine.store.get(id).rows.every((r) => !['active', 'pending'].includes(r.status)))
+    assert.equal(engine.report(id).split('\n').length, 3)
+    assert.doesNotMatch(engine.report(id), /@|#|untrusted/)
+    engine.close()
+  }
+})
+test('failure injection with solo workflow', async (t) => {
+  const cases: { [key: string]: string } = {
+    lost: 'receipt_lost',
+    cancel: 'cancelled',
+    failure: 'model_failure',
+    shared: 'unproven',
+    wrong_session: 'unbound',
+    wrong_model: 'model_mismatch',
+    terminal: 'not_structured',
+    no_change: 'no_change',
+    bad_test: 'verification_failed',
+    repair: 'ok',
+    wait_once: 'ok',
+    blocking: 'blocked',
+  }
+  for (const [fault, expected] of Object.entries(cases)) {
+    const rev = fault === 'blocking' || fault === 'repair'
+    const { engine, id, fake } = setup(
+      t,
+      { [rev ? 'review:beta-1' : 'write:alpha-1']: fault as Fault },
+      'solo',
+    )
+    const result = await engine.run(id)
+    assert.equal(result.candidates[0].reason, expected, fault)
+    assert.equal(result.eligible, expected === 'ok' ? 1 : 0)
+    if (fault === 'lost' || fault === 'wait_once')
+      assert.equal(fake.calls.filter((c) => c.op === 'send' && c.role === 'write').length, 1)
+    assert.doesNotMatch(engine.report(id), /@|#|untrusted/)
+    engine.close()
+  }
+})
+test('late verification for a different tree cannot pass report', async (t) => {
+  const { engine, id, state } = setup(t, {}, 'solo')
+  for (let i = 0; i < 4; i++) await engine.tick(id)
+  const db = new DatabaseSync(join(state, 'racer.db'))
+  db.prepare("UPDATE step SET result=json_set(result,'$.tree','other') WHERE id='X.test'").run()
+  db.close()
+  assert.equal((await engine.run(id)).candidates[0].reason, 'mismatch')
+  assert.throws(() => engine.export(id, 1, 'unused.patch'), /NOT_ELIGIBLE/)
+  engine.close()
+})
+test('cancel leaves no new jobs', async (t) => {
+  const { engine, id, fake } = setup(t)
+  const active = engine.tick(id)
+  engine.cancel(id)
+  await active
+  assert.equal((await engine.run(id)).eligible, 0)
+  assert.equal(fake.calls.filter((c) => c.op === 'send').length, 0)
+  engine.close()
+})
+test('frozen scripts survive deletion of config and parallel review has separate input', async (t) => {
+  const cfg = mkdtempSync(join(tmpdir(), 'workflow-'))
+  t.after(() => rmSync(cfg, { recursive: true, force: true }))
+  cpSync('examples', cfg, { recursive: true })
+  const path = join(cfg, 'workflows/race.yaml')
+  writeFileSync(path, readFileSync(path, 'utf8').replace('review: [test]', 'review: [seal]'))
+  const { engine, input } = setup(t)
+  const id = engine.start({ ...input, config: cfg, key: 'parallel' })
+  rmSync(cfg, { recursive: true })
+  assert.equal((await engine.run(id)).eligible, 2)
+  engine.close()
+})
+test('wait verdict and review structure both fail closed', () => {
+  const r = { request: 'q', session: 's' }
+  const done: Wait = { ...r, status: 'done', turn: 'own', outcome: 'success' }
+  for (const w of [
+    { turn: 'shared' },
+    { outcome: 'failure' },
+    { request: 'other' },
+    { status: 'refused' },
+    { status: 'fenced' },
+    { status: 'unproven' },
+    { session: undefined },
+    { turn: undefined },
+  ]) {
+    assert.throws(() => validateWait(r, { ...done, ...w } as Wait))
+  }
+  assert.equal(review('{"verdict":"pass","findings":[],"message":"hello"}', 'major'), null)
+  assert.equal(review('{}', 'critical'), null)
+})
