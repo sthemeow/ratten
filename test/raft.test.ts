@@ -21,6 +21,7 @@ function setup(t: TestContext, limits?: Limits) {
   const room = { target: '#arena:12345678', channel: id() }
   const policy: Policy = {
     ...identity,
+    channelsEnabled: true,
     rooms: [
       {
         id: room.channel,

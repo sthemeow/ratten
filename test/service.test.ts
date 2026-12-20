@@ -126,18 +126,18 @@ test('service uses isolated persistent state, checks identity before reading, ha
   const { read, raft, policy, login } = sample(t)
   const s = read()
   const signal = new AbortController()
-  const room = policy.rooms[0]
+  const room = policy.rooms[1]
   const task = randomUUID()
   raft.files.set(task, readFileSync('examples/request.yaml'))
   raft.queue.push({
     id: randomUUID(),
     channel: room.id,
     target: room.target,
-    sender: room.senders[1],
-    content: '@Racer run v1 repo=demo',
+    sender: room.senders[0],
+    content: 'run v1 repo=demo',
     timestamp: new Date().toISOString(),
     seq: 1,
-    mentioned: true,
+    mentioned: false,
     direct: true,
     original: true,
     attachments: [task],

@@ -263,3 +263,89 @@ test('missing size and chunked response still enforce the task cap', async () =>
   assert.equal(await port.download(uuid()), null)
   assert.equal(cancelled, true)
 })
+
+test('DM projection binds actual sender and peer with no native mention, never a thread or forward', () => {
+  const dm = {
+    ...event,
+    channel_type: 'dm',
+    channel_name: 'User',
+    content: 'plan v1 repo=demo',
+    mentioned: undefined,
+    personal_mention: undefined,
+  }
+  const message = projectRaftMessage(dm)!
+  assert.equal(fromSdk(message)?.target, 'dm:@User')
+  assert.equal(fromSdk(message)?.mentioned, false)
+  assert.equal(
+    fromSdk(projectRaftMessage({ ...dm, channel_name: 'User~human' })!)?.sender.id,
+    event.sender_id,
+  )
+  for (const patch of [
+    { sender_name: 'Someone' },
+    { channel_name: 'Someone' },
+    { channel_name: 'User~agent' },
+    { sender_id: undefined },
+    { parent_channel_type: 'dm' },
+    { forwarded_from: uuid() },
+    { model_output: true },
+    {
+      channel_type: 'thread',
+      parent_channel_type: 'dm',
+      parent_channel_name: 'User',
+      channel_name: '12345678',
+    },
+  ]) {
+    const item = projectRaftMessage({ ...dm, ...patch })
+    assert.equal(item && fromSdk(item), null)
+  }
+})
+
+test('SDK proactive DM only acknowledges the pinned peer card without inventing a seen message', async () => {
+  for (const mode of ['ok', 'name', 'kind', 'mixed', 'remapped']) {
+    const bodies: Record<string, any>[] = []
+    let resolves = 0
+    const port = new SdkRaft({
+      serverUrl: 'https://offline.invalid',
+      credential: 'sk_agent_' + uuid(),
+      fetch: async (input, init) => {
+        if (requestUrl(input).endsWith('/resolve-channel'))
+          return Response.json({
+            channelId: ++resolves === 2 && mode === 'remapped' ? uuid() : event.channel_id,
+          })
+        bodies.push(JSON.parse(String(init!.body)))
+        if (bodies.length === 2) return Response.json({ ok: true, state: 'sent', messageId: uuid() })
+        return Response.json({
+          ok: true,
+          state: 'held',
+          holdReasons: mode === 'mixed' ? ['peer_card', 'unread_messages'] : ['peer_card'],
+          peerCard: {
+            kind: mode === 'kind' ? 'agent' : 'human',
+            name: mode === 'name' ? 'Other' : 'User',
+            description: 'private',
+          },
+          heldMessages: [],
+          newMessageCount: mode === 'mixed' ? 1 : 0,
+        })
+      },
+    })
+    const key = uuid()
+    const sent = port.post({
+      target: 'dm:@User',
+      peer: 'human',
+      channel: event.channel_id,
+      key,
+      seen: 0,
+      exact: [],
+      content: 'Racer',
+    })
+    if (mode === 'remapped') await assert.rejects(sent, /REVOKED/)
+    else if (mode === 'ok') {
+      assert.equal(await sent, undefined)
+      assert.ok(bodies[1].seenCards.peer)
+      assert.equal(bodies[1].idempotencyKey, key)
+      assert.equal(bodies[1].seenUpToSeq, undefined)
+      assert.deepEqual(bodies[1].seenExactSeqs ?? [], [])
+    } else assert.equal(await sent, mode === 'mixed' ? 'unread' : 'held')
+    assert.equal(bodies.length, mode === 'ok' ? 2 : 1)
+  }
+})

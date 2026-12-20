@@ -2,11 +2,17 @@
 server: 00000000-0000-4000-8000-000000000001
 self: 00000000-0000-4000-8000-000000000002
 handle: Racer
+channelsEnabled: false
 rooms:
   - id: 00000000-0000-4000-8000-000000000003
-    target: "#arena:12345678"
+    target: "dm:@Helper"
     senders:
       - {type: agent, id: 00000000-0000-4000-8000-000000000004}
+    pickers: [00000000-0000-4000-8000-000000000005]
+    repositories: [demo]
+  - id: 00000000-0000-4000-8000-000000000006
+    target: "dm:@Owner"
+    senders:
       - {type: human, id: 00000000-0000-4000-8000-000000000005}
     pickers: [00000000-0000-4000-8000-000000000005]
     repositories: [demo]

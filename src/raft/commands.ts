@@ -1,4 +1,4 @@
-import { uuid, type Envelope } from './port.ts'
+import { isDm, uuid, type Envelope } from './port.ts'
 
 type Start = { op: 'plan' | 'run'; repo: string; file: string; key?: string }
 type Resume = { op: 'resume'; plan: string; expected: string }
@@ -11,8 +11,10 @@ const valid = (s: string) => uuid.safeParse(s).success
 // Parse one entire line. No trimming, multiline mode, Markdown unwrapping or fallback.
 export function parseCommand(m: Envelope, handle: string): Command | null {
   const prefix = '@' + handle + ' '
-  if (!m.content.startsWith(prefix) || /[^\x20-\x7e]/.test(m.content)) return null
-  const line = m.content.slice(prefix.length)
+  if (/[^\x20-\x7e]/.test(m.content)) return null
+  const addressed = m.content.startsWith(prefix)
+  if ((!isDm(m.target) && !addressed) || (addressed && !m.mentioned)) return null
+  const line = addressed ? m.content.slice(prefix.length) : m.content
   const start = /^(plan|run) v1 repo=([a-z][a-z0-9_-]{0,47})(?: key=([a-zA-Z0-9_-]{1,64}))?$/.exec(line)
   if (start) {
     const [, op, repo, key] = start

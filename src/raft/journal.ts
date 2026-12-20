@@ -1,11 +1,18 @@
 import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
-import type { Envelope, File, Identity } from './port.ts'
+import type { Envelope, File, Identity, Recipient } from './port.ts'
 import type { Command } from './commands.ts'
-export type Incoming = { m: Envelope; cmd: Command }
-export type SavedPlan = { m: Envelope; alias: string; request: unknown; hash: string; expires: number }
-export type Race = { m: Envelope; alias: string; id: string; repository: string }
-export type Out = { m: Envelope; alias?: string; race?: string; content: string; file?: File }
+export type Incoming = { m: Envelope; owner?: Recipient; cmd: Command }
+export type SavedPlan = {
+  m: Envelope
+  owner?: Recipient
+  alias: string
+  request: unknown
+  hash: string
+  expires: number
+}
+export type Race = { m: Envelope; owner?: Recipient; alias: string; id: string; repository: string }
+export type Out = { m: Recipient; alias?: string; race?: string; content: string; file?: File }
 export type Pending = Out & { key: string; attachment?: string }
 type Tables = { commands: Incoming; previews: SavedPlan; races: Race }
 export class Journal {
@@ -52,11 +59,13 @@ export class Journal {
   cursor() {
     return this.db.prepare('SELECT cursor FROM position').get()!.cursor as number | null
   }
-  seen(m: Envelope) {
+  seen(m: Recipient) {
     const rows = this.db
       .prepare('SELECT seq FROM observed WHERE channel=? AND target=? ORDER BY seq DESC LIMIT 2499')
       .all(m.channel, m.target)
-    return [...new Set([m.seq, ...rows.map((r) => Number(r.seq))])].sort((a, b) => a - b)
+    return [
+      ...new Set([...(m.seq === undefined ? [] : [m.seq]), ...rows.map((r) => Number(r.seq))]),
+    ].sort((a, b) => a - b)
   }
   ingest(
     commands: Incoming[],
@@ -122,18 +131,20 @@ export class Journal {
       .prepare('INSERT OR IGNORE INTO picks VALUES(?,?,?,?,?)')
       .run(run, candidate, digest, m.sender.id, m.id)
     return !!this.db
-      .prepare('SELECT 1 FROM picks WHERE run=? AND candidate=? AND digest=?')
-      .get(run, candidate, digest)
+      .prepare('SELECT 1 FROM picks WHERE run=? AND candidate=? AND digest=? AND actor=?')
+      .get(run, candidate, digest, m.sender.id)
   }
-  finish(table: 'commands' | 'races', id: string, reply?: Out) {
+  finish(table: 'commands' | 'races', id: string, reply?: Out, owner?: Recipient) {
     this.tx(() => {
-      if (reply) {
-        const { file, ...data } = reply
+      // Store both private deliveries atomically with completion. Replays
+      // keep independent send keys, seen frontiers and attachment IDs.
+      const deliveries = reply ? [reply, ...(owner ? [{ ...reply, m: owner }] : [])] : []
+      for (const [index, { file, ...data }] of deliveries.entries()) {
         this.db
           .prepare('INSERT OR IGNORE INTO outbox(key,source,data,bytes) VALUES(?,?,?,?)')
           .run(
             randomUUID(),
-            table + '/' + id,
+            table + '/' + id + (index ? '/owner' : ''),
             JSON.stringify({ ...data, name: file?.name }),
             file?.bytes ?? null,
           )

@@ -24,12 +24,12 @@ const { server, self, handle } = policy
 const raft = new FakeRaft({ server, self, handle })
 const engine = new Engine(state, new FakeOrca())
 const runner = member({ state, policyFile, raft, engine })
-const room = policy.rooms[0]
-const [agent, human] = room.senders
+const [agent, human] = policy.rooms.map((r) => r.senders[0])
 const task = randomUUID()
 raft.files.set(task, readFileSync('examples/request.yaml'))
 let seq = 0
 async function send(sender: typeof agent, body: string, attachments: string[] = []) {
+  const room = policy.rooms.find((r) => r.senders[0].id === sender.id)!
   const before = raft.posts.length
   raft.queue.push({
     id: randomUUID(),
@@ -38,9 +38,9 @@ async function send(sender: typeof agent, body: string, attachments: string[] = 
     channel: room.id,
     target: room.target,
     sender,
-    content: '@' + handle + ' ' + body,
+    content: body,
     attachments,
-    mentioned: true,
+    mentioned: false,
     direct: true,
     original: true,
   })

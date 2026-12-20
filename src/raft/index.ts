@@ -7,8 +7,12 @@ import {
   policySchema,
   roomFor,
   sameSender,
-  uuid,
+  isDm,
+  ownerFor,
+  sameRecipient,
+  type Recipient,
   type Envelope,
+  uuid,
   type RaceEngine,
   type RaftPort,
 } from './port.ts'
@@ -91,7 +95,9 @@ export class Bridge {
         if (!cmd) continue
         if (cmd.op === 'pick' && (m.sender.type !== 'human' || !room.pickers.includes(m.sender.id)))
           continue
-        commands.push({ m, cmd })
+        if (isDm(m.target) && m.sender.type === 'agent' && (cmd.op === 'export' || cmd.op === 'report'))
+          continue
+        commands.push({ m, cmd, owner: ownerFor(p, m) })
       }
       if (commands.length && (batch.cursor === null || commands.some((c) => c.m.seq > batch.cursor!)))
         throw Error('MISSING_CURSOR')
@@ -105,6 +111,7 @@ export class Bridge {
           typeof seq === 'number' &&
           Number.isSafeInteger(seq) &&
           seq > 0 &&
+          (isDm(target) || p.channelsEnabled) &&
           p.rooms.some((r) => r.id === channel && r.target === target)
         )
           marks.push({ channel, target, seq })
@@ -115,31 +122,46 @@ export class Bridge {
       if (batch.cursor === null || batch.cursor === since) throw Error('STALLED_CURSOR')
     }
   }
-  private allowed(m: Envelope, r?: Race) {
+  private allowed(m: Recipient, r?: Race) {
     const p = this.config(),
       room = roomFor(p, m)
     if (!room) return false
     if (!r) return true
+    const source = roomFor(p, r.m)
+    if (
+      !source?.repositories.includes(r.alias) ||
+      !room.repositories.includes(r.alias) ||
+      sha(canonical(p.repositories[r.alias])) !== r.repository
+    )
+      return false
+    if (isDm(r.m.target)) {
+      // An ACL update may revoke a run, never transfer it to someone else.
+      return (
+        !!r.owner &&
+        sameRecipient(r.owner, ownerFor(p, r.m)) &&
+        (sameRecipient(m, r.m) || sameRecipient(m, r.owner))
+      )
+    }
     return (
       r.m.channel === m.channel &&
       r.m.target === m.target &&
-      !!roomFor(p, r.m) &&
-      room.repositories.includes(r.alias) &&
-      sha(canonical(p.repositories[r.alias])) === r.repository &&
       (sameSender(m, r.m) || (m.sender.type === 'human' && room.pickers.includes(m.sender.id)))
     )
   }
-  private async process({ m, cmd }: Incoming) {
+  private async process({ m, cmd, owner }: Incoming) {
     const { engine, raft } = this.options
     const now = this.options.now ?? Date.now
     const db = this.journal
     const finish = (out?: Out) => db.finish('commands', m.id, out)
     const reject = () => finish({ m, content: rejected })
-    if (!this.allowed(m) || !(await raft.writable(m))) return finish()
+    const bound = () => this.allowed(m) && sameRecipient(owner, ownerFor(this.config(), m))
+    if (!bound() || !(await raft.writable(m)) || !bound()) return finish()
     if ('run' in cmd) {
       try {
         const r = db.get('races', cmd.run)
         if (!r || !this.allowed(m, r)) return finish()
+        if (r.owner && cmd.op !== 'status' && cmd.op !== 'cancel' && !sameRecipient(m, r.owner))
+          return finish()
         const reply = (content: string, file?: Out['file']) => finish({ m, content, file, race: r.id })
         const s = engine.status(r.id)
         if (cmd.op === 'cancel') {
@@ -171,7 +193,11 @@ export class Bridge {
           }
         }
         const bytes = engine.patch(r.id, cmd.candidate, manual)
-        if (manual && cmd.op === 'export' && !db.picked(r.id, cmd.candidate, m.sender.id, sha(bytes)))
+        if (
+          (manual || r.owner) &&
+          cmd.op === 'export' &&
+          !db.picked(r.id, cmd.candidate, m.sender.id, sha(bytes))
+        )
           return reject()
         if (cmd.op === 'pick') {
           if (m.sender.type !== 'human' || !roomFor(this.config(), m)?.pickers.includes(m.sender.id))
@@ -193,6 +219,7 @@ export class Bridge {
     if (
       cmd.op === 'resume' &&
       (!saved ||
+        !sameRecipient(owner, saved.owner) ||
         saved.m.channel !== m.channel ||
         saved.m.target !== m.target ||
         !sameSender(m, saved.m) ||
@@ -213,8 +240,10 @@ export class Bridge {
         return reject()
       }
     }
+    if (owner && !sameRecipient(m, owner) && !(await raft.writable(owner))) return reject()
     const p = this.config()
-    if (!roomFor(p, m)?.repositories.includes(alias)) return finish()
+    if (!sameRecipient(owner, ownerFor(p, m)) || !roomFor(p, m)?.repositories.includes(alias))
+      return finish()
     const repo = p.repositories[alias]
     const input = { ...repo, request }
     if (cmd.op === 'plan') {
@@ -225,7 +254,7 @@ export class Bridge {
         if (isDatabaseError(e)) throw e
         return reject()
       }
-      const preview = db.preview(m.id, { m, alias, request, hash, expires: now() + expiryMs })
+      const preview = db.preview(m.id, { m, owner, alias, request, hash, expires: now() + expiryMs })
       return finish({ m, content: 'Racer plan=' + m.id + ' expected=' + preview.hash, alias })
     }
     const principal = [p.server, p.self, m.channel, m.sender.type, m.sender.id].join('/')
@@ -243,7 +272,8 @@ export class Bridge {
       if (isDatabaseError(e)) throw e
       return reject()
     }
-    db.bind({ id, m, alias, repository: sha(canonical(repo)) })
+    db.bind({ id, m, owner, alias, repository: sha(canonical(repo)) })
+    if (!this.allowed(m, db.get('races', id))) return reject()
     const position = this.options.admission?.enter(id).position
     finish({
       m,
@@ -257,7 +287,12 @@ export class Bridge {
     const pending = this.journal.pending('races')
     const runOne = async (r: Race) => {
       const valid = () => this.allowed(r.m, r)
-      if (!valid() || !(await raft.writable(r.m)) || !valid()) {
+      if (
+        !valid() ||
+        !(await raft.writable(r.m)) ||
+        (r.owner && !sameRecipient(r.owner, r.m) && !(await raft.writable(r.owner))) ||
+        !valid()
+      ) {
         const stopped = engine.cancel(r.id)
         if (!stopped.unconfirmed_stops) admission?.finish(r.id)
         this.journal.finish('races', r.id)
@@ -269,19 +304,30 @@ export class Bridge {
       const s = engine.status(r.id)
       if (s.outcome === null) return !!progress
       if (!s.unconfirmed_stops) admission?.finish(r.id)
-      this.journal.finish('races', r.id, {
-        m: r.m,
-        race: r.id,
-        content:
-          'Racer ' +
-          r.id +
-          ' ' +
-          s.status +
-          ' eligible=' +
-          s.eligible +
-          (s.mode === 'orca' ? ' cross_model_requested_unverified' : ''),
-        file: report(engine, r.id),
-      })
+      const manual = s.candidates
+        .filter((c) => c.status === 'model_unverified')
+        .map((c) => c.candidate)
+        .join('_')
+      this.journal.finish(
+        'races',
+        r.id,
+        {
+          m: r.m,
+          race: r.id,
+          content:
+            'Racer ' +
+            r.id +
+            ' ' +
+            s.status +
+            ' eligible=' +
+            s.eligible +
+            (s.mode === 'orca'
+              ? ' cross_model_requested_unverified manual_candidates=' + (manual || 'none')
+              : ''),
+          file: report(engine, r.id),
+        },
+        r.owner && !sameRecipient(r.m, r.owner) ? r.owner : undefined,
+      )
       return true
     }
     if (!admission) {
@@ -371,7 +417,8 @@ export class Bridge {
           key,
           content: this.options.simulation ? 'Simulation ' + content : content,
           attachment,
-          seen: exact.at(-1)!,
+          peer: isDm(m.target) ? m.sender.type : undefined,
+          seen: exact.at(-1) ?? 0,
           exact,
         })
       }

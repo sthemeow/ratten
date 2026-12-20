@@ -2,12 +2,33 @@ import { createRaftAgent, type RaftMessage } from '@botiverse/raft-sdk/agent'
 import { createRaftClient } from '@botiverse/raft-sdk'
 import { randomUUID } from 'node:crypto'
 import type { Address, File, Post, RaftPort, Status } from './port.ts'
-import { envelope } from './port.ts'
+import { dmTarget, envelope } from './port.ts'
 
 // The human-readable projection drops security-relevant fields. Never recover
 // an identity, mention or provenance from formatted text or a display name.
 export function fromSdk(m: RaftMessage) {
   const r = m.raw
+  const dm = dmTarget.exec(m.target)
+  if (dm) {
+    if (
+      r?.channel_type !== 'dm' ||
+      r.channel_name !== m.target.slice(4) ||
+      r.sender_name !== dm[1] ||
+      m.sender.name !== dm[1] ||
+      (dm[2] && dm[2] !== m.sender.type) ||
+      r.parent_channel_type ||
+      r.parent_channel_id
+    )
+      return null
+  } else if (
+    !r ||
+    !['channel', 'private', 'thread'].includes(String(r.channel_type)) ||
+    (r.channel_type === 'thread') !== m.target.includes(':') ||
+    r.mentioned !== true ||
+    r.personal_mention !== true ||
+    m.mentioned !== true
+  )
+    return null
   if (
     !r ||
     !m.id ||
@@ -15,15 +36,10 @@ export function fromSdk(m: RaftMessage) {
     !r.channel_id ||
     m.content !== r.content ||
     r.sender_type !== m.sender.type ||
-    r.mentioned !== true ||
-    r.personal_mention !== true ||
-    m.mentioned !== true ||
     m.sender.external ||
     m.sender.noCurrentHandle ||
     m.editedAt ||
     m.deletedAt ||
-    !['channel', 'private', 'thread'].includes(String(r.channel_type)) ||
-    (r.channel_type === 'thread') !== m.target.includes(':') ||
     (r.id != null && r.id !== m.id) ||
     (r.senderId != null && r.senderId !== r.sender_id) ||
     (r.channelId != null && r.channelId !== r.channel_id) ||
@@ -47,7 +63,7 @@ export function fromSdk(m: RaftMessage) {
     content: r.content,
     attachments: (r.attachments ?? []).map((a) => a.id),
     sizeBytes: r.attachments?.[0]?.sizeBytes ?? r.attachments?.[0]?.size_bytes,
-    mentioned: true,
+    mentioned: r.mentioned === true && r.personal_mention === true && m.mentioned === true,
     direct: true,
     original: true,
   })
@@ -189,17 +205,25 @@ export class SdkRaft implements RaftPort {
         h.omittedMessageCount
       )
         return 'unread'
+      const dm = dmTarget.exec(p.target)
+      const peer = h.cards?.peer
+      const expectedCard = dm
+        ? !!peer &&
+          !h.cards?.channel &&
+          peer.kind === p.peer &&
+          peer.name === dm[1] &&
+          (!dm[2] || dm[2] === peer.kind)
+        : !peer && h.cards?.channel?.id === p.channel
       if (
         attempt ||
         h.reason !== 'unseen_card' ||
         h.withheld ||
         !h.contextComplete ||
-        !h.cards?.channel ||
-        h.cards.peer ||
+        !expectedCard ||
         h.target !== p.target
       )
         return 'held'
-      // This program consumes the channel card only. Never attest a message
+      // Consume the authenticated conversation card only. Never attest a message
       // boundary inferred from a hold response, even if one was supplied.
       this.agent.frontier.recordHeld({ ...h, seenUpToSeq: null })
     }
