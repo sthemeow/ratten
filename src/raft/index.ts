@@ -158,16 +158,32 @@ export class Bridge {
           )
         }
         if (!('candidate' in cmd)) return finish()
-        if (s.outcome !== 'complete' || s.candidates[cmd.candidate - 1]?.status !== 'eligible')
-          return reject()
-        const bytes = engine.patch(r.id, cmd.candidate)
+        const choice = s.candidates[cmd.candidate - 1]?.status
+        const manual = choice === 'model_unverified'
+        if (s.outcome !== 'complete' || (!manual && choice !== 'eligible')) return reject()
         const label = 'Racer ' + r.id + ' candidate=' + cmd.candidate
+        if (manual) {
+          if (m.sender.type !== 'human' || !roomFor(this.config(), m)?.pickers.includes(m.sender.id))
+            return reject()
+          if (cmd.op === 'pick') {
+            if (!cmd.confirm) return reply(label + ' cross_model_requested_unverified confirm=' + m.id)
+            if (!db.warned(cmd.confirm, m, r.id, cmd.candidate)) return reject()
+          }
+        }
+        const bytes = engine.patch(r.id, cmd.candidate, manual)
+        if (manual && cmd.op === 'export' && !db.picked(r.id, cmd.candidate, m.sender.id, sha(bytes)))
+          return reject()
         if (cmd.op === 'pick') {
           if (m.sender.type !== 'human' || !roomFor(this.config(), m)?.pickers.includes(m.sender.id))
             return finish()
-          return db.pick(r.id, cmd.candidate, sha(bytes), m) ? reply(label + ' selected') : reject()
+          return db.pick(r.id, cmd.candidate, sha(bytes), m)
+            ? reply(label + (manual ? ' selected_unverified' : ' selected'))
+            : reject()
         }
-        return reply(label + ' exported', { name: 'candidate.patch', bytes })
+        return reply(label + (manual ? ' exported_unverified' : ' exported'), {
+          name: 'candidate.patch',
+          bytes,
+        })
       } catch (error) {
         if (isDatabaseError(error)) throw error
         return reject()
@@ -256,7 +272,14 @@ export class Bridge {
       this.journal.finish('races', r.id, {
         m: r.m,
         race: r.id,
-        content: 'Racer ' + r.id + ' ' + s.status + ' eligible=' + s.eligible,
+        content:
+          'Racer ' +
+          r.id +
+          ' ' +
+          s.status +
+          ' eligible=' +
+          s.eligible +
+          (s.mode === 'orca' ? ' cross_model_requested_unverified' : ''),
         file: report(engine, r.id),
       })
       return true
@@ -282,12 +305,17 @@ export class Bridge {
     // There is still only one reader and no nested execution loop.
     let notify: (() => void) | undefined
     let done = false
+    let heartbeat = Date.now()
     void joined.then(() => {
       done = true
       notify?.()
     })
     try {
       while (!done && !this.signal?.aborted) {
+        if (Date.now() - heartbeat >= 30000) {
+          this.options.health?.('ok')
+          heartbeat = Date.now()
+        }
         if (this.dirty) {
           this.dirty = false
           await this.receive()

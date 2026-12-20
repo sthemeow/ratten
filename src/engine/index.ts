@@ -59,10 +59,17 @@ function eligible(run: Run, lane: string, vault: Vault) {
   }
 }
 
-export function preview(input: Input) {
+export function preview(input: Input, execution = 'fake') {
   const request = requestSchema.parse(input.request)
   const repo = resolve(input.repo)
-  return compile(input.config, request, repo, resolveBase(repo, request.base), input.protectedPaths)
+  return compile(
+    input.config,
+    request,
+    repo,
+    resolveBase(repo, request.base),
+    input.protectedPaths,
+    execution,
+  )
 }
 
 // Callers supply a principal from a trusted adapter. No chat/network code here.
@@ -87,6 +94,7 @@ export class Engine {
     const request = requestSchema.parse(input.request)
     const binding = {
       request,
+      ...(this.executor.profile ? { execution: this.executor.profile } : {}),
       repo: resolve(input.repo),
       config: resolve(input.config),
       expected: input.expected ?? null,
@@ -97,7 +105,7 @@ export class Engine {
       input.key,
       binding,
       () => {
-        const built = preview(input)
+        const built = this.preview(input)
         if (input.expected !== undefined && built.plan_sha256 !== input.expected)
           throw Error('PLAN_CHANGED')
         return built
@@ -131,13 +139,24 @@ export class Engine {
     return this.status(id)
   }
   preview(input: Input) {
-    return preview(input)
+    const built = preview(input, this.executor.profile)
+    if (
+      this.executor.accepts &&
+      built.plan.steps.some((s) => s.actor && !this.executor.accepts!(s.actor))
+    )
+      throw Error('MODEL_UNAVAILABLE')
+    return built
   }
   export(id: string, candidate: number, path: string) {
     writeFileSync(path, this.patch(id, candidate), { flag: 'wx', mode: 0o600 })
   }
-  patch(id: string, candidate: number) {
+  patch(id: string, candidate: number, manual = false) {
     const run = this.store.get(id)
+    if (
+      run.plan.execution !== (this.executor.profile ?? 'fake') ||
+      (run.plan.execution !== 'fake' && !manual)
+    )
+      throw Error('UNVERIFIED')
     const lane = run.plan.matrix[candidate - 1]?.lane
     if (
       run.status !== 'complete' ||
@@ -152,6 +171,7 @@ export class Engine {
     const work: Claim[] = []
     const run = this.store.get(id)
     if (run.status !== 'running') return 0
+    if (run.plan.execution !== (this.executor.profile ?? 'fake')) throw Error('EXECUTION_CHANGED')
     const vault = this.vault(run)
     let free = sessionCap - run.stopPending
     for (let i = 0; i < run.plan.workflow.limits.parallel; i++) {
@@ -257,8 +277,16 @@ export class Engine {
     const role = step.kind === 'write' ? 'write' : 'review'
     const exec = this.executor
     const record = (op: string, payload: unknown) => this.store.record(lease, op, payload)
-    record('launch.intent', { role })
-    const handle = await exec.launch({ actor, role, cwd, signal }).catch(() => {
+    const grant = {
+      run: run.id,
+      step: step.id,
+      epoch: lease.epoch,
+      plan: run.plan,
+      hash: run.plan_sha256,
+      patch: diff?.toString('base64') ?? null,
+    }
+    record('launch.intent', { role, model: actor.model, family: actor.family })
+    const handle = await exec.launch({ actor, role, cwd, signal, grant }).catch(() => {
       throw new Failure('executor_error', true)
     })
     try {
@@ -282,6 +310,15 @@ export class Engine {
           })
         if (r.session !== handle.session || !r.request) throw new Failure('unbound', true)
         record('send', r)
+        if (run.plan.execution !== 'fake')
+          record('model.evidence', {
+            ...r,
+            model: actor.model,
+            family: actor.family,
+            modelLevel: 1,
+            familyLevel: 1,
+            actual: null,
+          })
         while (true) {
           signal.throwIfAborted()
           const w = await exec.wait(r, signal)
@@ -306,9 +343,19 @@ export class Engine {
       if (e instanceof Failure) throw e
       throw new Failure('executor_error', true)
     } finally {
-      await exec.stop(handle).catch(() => {
+      let timer: NodeJS.Timeout | undefined
+      try {
+        await Promise.race([
+          exec.stop(handle),
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(reject, exec.stopMs ?? 15000)
+          }),
+        ])
+      } catch {
         throw new Failure('stop_unknown', true)
-      })
+      } finally {
+        clearTimeout(timer)
+      }
       this.store.confirmStop(lease, handle.session)
     }
   }

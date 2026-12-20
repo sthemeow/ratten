@@ -8,7 +8,7 @@ const name = z
   .regex(/^[A-Za-z][a-zA-Z0-9_-]{0,63}$/)
   .refine((x) => !['constructor', 'prototype', 'toString'].includes(x))
 const text = z.string().trim().min(1).max(65536)
-const model = z.strictObject({
+export const model = z.strictObject({
   agent: name,
   model: z
     .string()
@@ -17,7 +17,7 @@ const model = z.strictObject({
   family: name.transform((s) => s.toLowerCase()),
   effort: z.enum(['low', 'medium', 'high', 'xhigh']),
 })
-const catalog = z.strictObject({
+export const catalog = z.strictObject({
   models: z.record(name, model),
   aliases: z.record(name, name).default({}),
 })

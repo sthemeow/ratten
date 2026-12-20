@@ -88,6 +88,7 @@ export function compile(
   repo: string,
   base: string,
   protectedPaths: string[] = [],
+  execution = 'fake',
 ) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw Error('INVALID_BASE')
   const { cfg, models, req, prompts, suite } = load(root, raw)
@@ -148,7 +149,7 @@ export function compile(
     schema: 1,
     engine: 'racer-r1',
     protectedPaths: [...new Set([...protectedDefaults, ...protectedPaths])].sort(),
-    execution: 'fake',
+    execution,
     repo,
     base,
     request: req,

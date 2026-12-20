@@ -91,6 +91,32 @@ export class Journal {
   bind(r: Race) {
     this.db.prepare('INSERT OR IGNORE INTO races(id,data) VALUES(?,?)').run(r.id, JSON.stringify(r))
   }
+  warned(message: string, m: Envelope, run: string, candidate: number) {
+    const row = this.db
+      .prepare('SELECT data FROM outbox WHERE source=? AND done=1')
+      .get('commands/' + message)
+    if (!row) return false
+    const out: Out = JSON.parse(String(row.data))
+    return (
+      out.m.sender.type === 'human' &&
+      out.m.sender.id === m.sender.id &&
+      out.m.channel === m.channel &&
+      out.m.target === m.target &&
+      out.race === run &&
+      out.content ===
+        'Racer ' +
+          run +
+          ' candidate=' +
+          candidate +
+          ' cross_model_requested_unverified confirm=' +
+          message
+    )
+  }
+  picked(run: string, candidate: number, actor: string, digest: string) {
+    return !!this.db
+      .prepare('SELECT 1 FROM picks WHERE run=? AND candidate=? AND actor=? AND digest=?')
+      .get(run, candidate, actor, digest)
+  }
   pick(run: string, candidate: number, digest: string, m: Envelope) {
     this.db
       .prepare('INSERT OR IGNORE INTO picks VALUES(?,?,?,?,?)')

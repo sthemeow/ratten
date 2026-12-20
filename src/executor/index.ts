@@ -7,8 +7,25 @@ export type Wait = Receipt & {
   turn?: 'own' | 'shared'
   outcome?: 'success' | 'failure' | 'cancellation'
 }
-export type Job = { actor: Model; role: 'write' | 'review'; cwd: string; signal: AbortSignal }
+export type Grant = {
+  run: string
+  step: string
+  epoch: number
+  plan: import('../plan/index.ts').Plan
+  hash: string
+  patch: string | null
+}
+export type Job = {
+  grant?: Grant
+  actor: Model
+  role: 'write' | 'review'
+  cwd: string
+  signal: AbortSignal
+}
 export interface Executor {
+  readonly profile?: string
+  readonly stopMs?: number
+  accepts?(model: Model): boolean
   launch(job: Job): Promise<Launch>
   send(handle: Launch, prompt: string, signal: AbortSignal): Promise<Receipt>
   wait(receipt: Receipt, signal: AbortSignal): Promise<Wait>
