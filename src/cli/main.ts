@@ -4,7 +4,7 @@ import { parseArgs } from 'node:util'
 import { yaml } from '../config/index.ts'
 import { Engine, preview } from '../engine/index.ts'
 import { Failure } from '../executor/index.ts'
-import { FakeOrca } from '../executor/fake.ts'
+import { FakeExecutor } from '../executor/fake.ts'
 
 function required(value: string | undefined) {
   if (!value) throw Error('MISSING_ARGUMENT')
@@ -32,7 +32,7 @@ async function main() {
     request: yaml(readFileSync(required(o.request), 'utf8')),
   })
   if (command === 'plan') return preview(input())
-  const engine = new Engine(o.state, new FakeOrca())
+  const engine = new Engine(o.state, new FakeExecutor())
   try {
     if (command === 'run') {
       if (o.id && [o.request, o.repo, o.key, o.expected].some((v) => v !== undefined))

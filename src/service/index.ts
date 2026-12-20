@@ -11,10 +11,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Engine } from '../engine/index.ts'
-import { Remote } from '../orca/client.ts'
-import { uid } from '../orca/ipc.ts'
+import { Remote } from '../direct/client.ts'
+import { uid } from '../direct/ipc.ts'
 import { catalog, yaml } from '../config/index.ts'
-import { FakeOrca } from '../executor/fake.ts'
+import { FakeExecutor } from '../executor/fake.ts'
 import { Bridge } from '../raft/index.ts'
 import { SdkRaft } from '../raft/sdk.ts'
 import type { RaftPort } from '../raft/port.ts'
@@ -59,7 +59,7 @@ export function preflight(s: Settings) {
   return credential(s)
 }
 export async function execution(s: Settings) {
-  if (s.cfg.executor.mode === 'simulation') return new FakeOrca()
+  if (s.cfg.executor.mode === 'simulation') return new FakeExecutor()
   const peer = uid('orca-racer')
   if (process.getuid!() !== uid('racer') || process.getuid!() === peer) throw Error('WRONG_USER')
   const remote = await Remote.open(s.cfg.executor.address.slice('unix://'.length), peer)

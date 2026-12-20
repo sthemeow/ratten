@@ -4,17 +4,10 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdirSync, writeFileSync, symlinkSync, chmodSync, rmSync, linkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
-import { spawn, execFileSync } from 'node:child_process'
+import { spawn } from 'node:child_process'
 import { fixture } from './fixture.ts'
-import { collectFiles, pack } from '../src/orca/files.ts'
-import { supervise } from '../src/orca/sandbox.ts'
-
-test('both seats report distinct loopback ports and drain 4 MiB each after readiness', () => {
-  const output = execFileSync('/usr/bin/python3', ['-I', '-S', '-B', 'test/ports.py'], {
-    timeout: 10000,
-  })
-  assert.equal(output.length, 0)
-})
+import { collectFiles, pack } from '../src/direct/files.ts'
+import { supervise } from '../src/direct/sandbox.ts'
 
 test('collect only tracked files and Git-visible additions without trusting worktree metadata', (t) => {
   const { source } = fixture(t)

@@ -253,6 +253,10 @@ export class Engine {
           eligible(run, step.lane, vault)
           break
       }
+      if (step.actor && run.plan.execution !== 'fake') {
+        const issue = modelIssue(step.actor, result.evidence)
+        if (issue) throw new Failure(issue)
+      }
       this.store.finish(lease, 'ok', result)
     } catch (e) {
       const f =

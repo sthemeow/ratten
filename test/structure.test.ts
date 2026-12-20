@@ -5,7 +5,7 @@ import { join, dirname } from 'node:path'
 import { tmpdir } from 'node:os'
 import { DatabaseSync } from 'node:sqlite'
 import { Engine, preview } from '../src/engine/index.ts'
-import { FakeOrca, type Fault } from '../src/executor/fake.ts'
+import { FakeExecutor, type Fault } from '../src/executor/fake.ts'
 import { validateWait, type Wait } from '../src/executor/index.ts'
 import { git } from '../src/seal/index.ts'
 import { fixture } from './fixture.ts'
@@ -14,7 +14,7 @@ import { review } from '../src/review/index.ts'
 function setup(t: TestContext, faults: Record<string, Fault> = {}, wf = 'race') {
   const { source, root } = fixture(t)
   const state = join(root, 'state')
-  const fake = new FakeOrca(faults)
+  const fake = new FakeExecutor(faults)
   const engine = new Engine(state, fake)
   const input = {
     principal: 'local',
@@ -246,7 +246,7 @@ test('simulated Raft duplicate delivery and failed stop across engine restart', 
   assert.equal(result.candidates[0].reason, 'stop_unknown')
   assert.equal(result.eligible, 0)
   engine.close()
-  const next = new FakeOrca()
+  const next = new FakeExecutor()
   const restarted = new Engine(state, next)
   assert.deepEqual(await restarted.run(id), result)
   assert.equal(next.calls.length, 0)

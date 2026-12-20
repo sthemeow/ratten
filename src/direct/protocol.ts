@@ -5,11 +5,11 @@ import type { Model } from '../config/index.ts'
 import { validateWait } from '../executor/index.ts'
 import type { Receipt } from '../executor/index.ts'
 import { maxFrame, type Channel } from './ipc.ts'
-import { MissingFinal, type Orca } from './cli.ts'
+import { MissingFinal, type Direct } from './cli.ts'
 import { IdleFailure, closeCode, type Closed } from './closed.ts'
 
 export const hello = z.strictObject({
-  profile: z.string().regex(/^orca-1\.4\.316-[a-f0-9]{64}$/),
+  profile: z.string().regex(/^direct-[a-f0-9]{64}$/),
   actors: z.array(model).nonempty(),
   capacity: z.int().positive().max(256),
 })
@@ -38,7 +38,7 @@ const initial = z.strictObject({
   }),
 })
 export interface Seat {
-  cli: Orca
+  cli: Direct
   close: (collect: boolean) => Promise<Closed>
 }
 export interface Pool {

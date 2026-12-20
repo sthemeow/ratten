@@ -53,7 +53,7 @@ export async function prepare(
   const config = arena.parse(raw)
   const report = []
   const models = (slot: Slot) => config.actors.filter((a) => a.agent === slot.agent).map((a) => a.model)
-  // Real bwrap launch and actual local account/model discovery for each
+  // Real bwrap launch and local login verification for each
   // seat. A CLI --version probe on its own cannot satisfy this preflight.
   for (const slot of config.seats) {
     const seat = factory(slot, false, [])
@@ -65,7 +65,6 @@ export async function prepare(
         seat: slot.name,
         usage: usage ?? 'unknown',
         peakMiB: seat.memory(),
-        port: seat.port(),
       })
     } finally {
       const result = await seat.close(false)
@@ -78,7 +77,7 @@ export async function prepare(
   const capacity = Math.min(config.seats.length, Math.floor((available() - config.reserveMiB) / per))
   if (capacity < 1) throw Error('MEMORY_LOW')
   const info = {
-    profile: 'orca-' + versions.orca + '-' + sha(canonical({ config, versions, protocol: 3 })),
+    profile: 'direct-' + sha(canonical({ config, versions, protocol: 4 })),
     actors: config.actors,
     capacity,
   }

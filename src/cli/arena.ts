@@ -3,10 +3,10 @@ import { DatabaseSync } from 'node:sqlite'
 import { lstatSync, unlinkSync, existsSync } from 'node:fs'
 import { join } from 'node:path'
 import { privateConfig } from '../service/config.ts'
-import { arena, prepare } from '../orca/pool.ts'
-import { uid, listen } from '../orca/ipc.ts'
-import { home } from '../orca/sandbox.ts'
-import { serveLane } from '../orca/protocol.ts'
+import { arena, prepare } from '../direct/pool.ts'
+import { uid, listen } from '../direct/ipc.ts'
+import { home } from '../direct/sandbox.ts'
+import { serveLane } from '../direct/protocol.ts'
 import { sha } from '../plan/index.ts'
 
 process.umask(0o077)
@@ -34,9 +34,7 @@ async function main() {
   const { pool, report, per } = await prepare(cfg, (key) =>
     ledger.prepare('INSERT INTO launched VALUES(?)').run(sha(key)),
   )
-  console.log(
-    JSON.stringify({ version: '1.4.316', capacity: pool.info.capacity, perSeatMiB: per, report }),
-  )
+  console.log(JSON.stringify({ mode: 'direct', capacity: pool.info.capacity, perSeatMiB: per, report }))
   if (action === 'check') {
     ledger.close()
     lock.close()

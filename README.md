@@ -1,8 +1,8 @@
-# Orcaft · Racer R2
+# Racer R3
 
-常驻服务的启动、身份与并发配置见 [hpv 操作说明](ops/service.md)。R2 的真实执行端见 [Orca 席位操作说明](ops/arena.md)。start 会实际收发 Raft 消息，选择 orca 还会调用模型，默认示例仍为模拟。
+常驻服务的启动、身份与并发配置见 [hpv 操作说明](ops/service.md)。R3 的真实执行端见 [CLI 席位操作说明](ops/arena.md)。start 会实际收发 Raft 消息，选择 direct 还会调用模型，默认示例仍为模拟。
 
-TypeScript 离线引擎。适用于可信的本机小型 Git 样例。使用真实 Git、SQLite 和本地测试进程。FakeOrca 固定写入内容为 42 的 answer.txt 并返回模拟审核结果。两位模拟作者可以产出同一棵树，各自的测试与审核证据仍独立。所有结果标为模拟，不能用来证明真实模型身份、隔离或代码质量。Raft 入口已接 SDK 接口，默认示例只在内存通信。离线示例没有真实 Orca 调用、模型流量、推送或发布动作。
+TypeScript 离线引擎。适用于可信的本机小型 Git 样例。使用真实 Git、SQLite 和本地测试进程。FakeExecutor 固定写入内容为 42 的 answer.txt 并返回模拟审核结果。两位模拟作者可以产出同一棵树，各自的测试与审核证据仍独立。所有结果标为模拟，不能用来证明真实模型身份、隔离或代码质量。Raft 入口已接 SDK 接口，默认示例只在内存通信。离线示例没有真实 Orca 调用、模型流量、推送或发布动作。
 
 ## 复跑
 
@@ -18,7 +18,7 @@ npm run demo:raft
 
 ## 在私聊中使用 Racer
 
-`npm run demo:raft` 用 FakeRaft、FakeOrca 和临时 Git 仓库运行一次完整示例。模拟 agent 提交预览、带摘要执行，再由获准的人选择、导出和检查补丁。无需配置身份或访问服务器。成员与仓库映射样例见 [examples/raft.yaml](examples/raft.yaml)。
+`npm run demo:raft` 用 FakeRaft、FakeExecutor 和临时 Git 仓库运行一次完整示例。模拟 agent 提交预览、带摘要执行，再由获准的人选择、导出和检查补丁。无需配置身份或访问服务器。成员与仓库映射样例见 [examples/raft.yaml](examples/raft.yaml)。
 
 | 单行消息 | 规则 |
 | --- | --- |
@@ -91,7 +91,7 @@ node src/cli/main.ts cancel --state <state-dir> --id <run-id>
 | src/config、src/plan | 严格 schema 与覆盖白名单，展开依赖和矩阵，规范化计划并计算 SHA-256。模板正文、测试源码、限额、基线提交和解析后的模型都进计划 |
 | src/store | node:sqlite 的 run、step、attempt、lease、receipt 五张表。按主体和请求键去重，同键异输入报错。同键重放不重新解析分支或读取可变配置 |
 | src/engine、src/cli | preview、Engine.start/run/tick/status/report/cancel/export。调用端提供已验证主体、稳定请求键、受信目录和可选预览摘要。CLI 固定主体 local。后续远程入口须自行鉴权、限定仓库并校验每次读写归属 |
-| src/executor | launch、send、wait、read、stop 接口与可注入故障的 FakeOrca。请求与会话必须吻合，只有 done、own、success 同时成立才进入结果检查 |
+| src/executor | launch、send、wait、read、stop 接口与可注入故障的 FakeExecutor。请求与会话必须吻合，只有 done、own、success 同时成立才进入结果检查 |
 | src/seal、src/verify | 确认停止后重建临时索引，匿名提交仅以冻结基线为父。独立还原补丁并校验树，在不同副本测试和只读审核。导出按同一份补丁和相同树校验 |
 | src/review、src/report | 严格结构化审核与固定模板报告。正文只含运行编号、状态、原因枚举和计数。失败不会丢掉另一条候选记录 |
 

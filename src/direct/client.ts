@@ -87,13 +87,13 @@ export class Remote implements Executor {
     signal.throwIfAborted()
     const state = this.active(r)
     const value = await state.wire.rpc({ op: 'read', ...r })
-    const window = receipt.extend({ truncated: z.boolean(), entries: z.int().min(0).max(100) })
+    const window = receipt.extend({ truncated: z.boolean(), entries: z.int().min(0).max(1000000) })
     const answer = z
       .discriminatedUnion('complete', [
         window.extend({
           complete: z.literal(true),
           text: z.string().min(1),
-          entries: z.int().min(1).max(100),
+          entries: z.int().min(1).max(1000000),
         }),
         window.extend({ complete: z.literal(false), text: z.literal('') }),
       ])

@@ -8,10 +8,9 @@ import { z } from 'zod'
 import { diagnostic, type Closed } from './closed.ts'
 import { collectFiles, restore } from './files.ts'
 import { readEvidence } from './evidence.ts'
-import { Orca, versions } from './cli.ts'
+import { Direct, versions } from './cli.ts'
 import type { Seat } from './protocol.ts'
 export type Slot = { name: string; agent: 'claude' | 'codex' }
-const orca = '/opt/orca-server-' + versions.orca
 const node = '/opt/node-v24.24.0'
 const tools = '/opt/orcaft-tools'
 export const home = () => userInfo().homedir
@@ -38,16 +37,13 @@ export function loginFile(dir: string, slot: Slot) {
 export function args(slot: Slot, login: string, work: string, write: boolean, history: string) {
   const auth = slot.agent === 'codex' ? '.codex/auth.json' : '.claude/.credentials.json'
   const env = {
-    PATH: '/opt/orca/bin:/opt/node/bin:/opt/tools/bin:/usr/bin:/bin',
+    PATH: '/opt/node/bin:/opt/tools/bin:/usr/bin:/bin',
     HOME: '/home/seat',
     USER: 'orca-racer',
     LANG: 'C.UTF-8',
-    ORCA_USER_DATA_PATH: '/home/seat/orca',
     CODEX_HOME: '/home/seat/.codex',
     CLAUDE_CONFIG_DIR: '/home/seat/.claude',
     DISABLE_AUTOUPDATER: '1',
-    ORCA_TERMINAL_MEMORY_MAX: '4G',
-    ORCA_TERMINAL_MEMORY_SWAP_MAX: '0',
   }
   return [
     '--unshare-user',
@@ -72,9 +68,6 @@ export function args(slot: Slot, login: string, work: string, write: boolean, hi
     '--ro-bind',
     node,
     '/opt/node',
-    '--ro-bind',
-    orca,
-    '/opt/orca',
     '--ro-bind',
     tools,
     '/opt/tools',
@@ -124,18 +117,11 @@ export function args(slot: Slot, login: string, work: string, write: boolean, hi
 }
 export interface Sandbox extends Seat {
   memory: () => number
-  port: () => number
 }
 export function createSeat(slot: Slot, write: boolean, files: unknown): Sandbox {
   const dir = home(),
     login = loginFile(dir, slot)
-  for (const f of [
-    '/usr/bin/bwrap',
-    orca + '/bin/orca-ide',
-    tools + '/bin/claude',
-    tools + '/bin/codex',
-    node + '/bin/node',
-  ]) {
+  for (const f of ['/usr/bin/bwrap', tools + '/bin/claude', tools + '/bin/codex', node + '/bin/node']) {
     const st = lstatSync(realpathSync(f))
     if (!st.isFile() || st.uid !== 0 || st.mode & 0o022) throw Error('UNTRUSTED_BINARY')
   }
@@ -154,6 +140,7 @@ export function createSeat(slot: Slot, write: boolean, files: unknown): Sandbox 
       work,
       tracked,
       history,
+      write,
     )
   } catch (e) {
     if (history) rmSync(history, { recursive: true, force: true })
@@ -171,6 +158,7 @@ export function supervise(
   work: string,
   tracked: readonly string[],
   history?: string,
+  write = false,
 ): Sandbox {
   worker.stdin.on('error', () => {})
   const exit = new Promise<number | null>((resolve) => {
@@ -182,10 +170,9 @@ export function supervise(
   const failure = (code: number | null) =>
     code === 21 ? 'LOGIN_REQUIRED' : code === 20 ? 'VERSION_MISMATCH' : 'WORKER_FAILED'
   const lines = createInterface({ input: worker.stdout, crlfDelay: Infinity })[Symbol.asyncIterator]()
-  let peak = 0,
-    port = 0
-  const cli = new Orca(async (cmd) => {
-    const timeout = setTimeout(() => worker.kill('SIGKILL'), 65000)
+  let peak = 0
+  const cli = new Direct(async (cmd) => {
+    const timeout = 'check' in cmd && setTimeout(() => worker.kill('SIGKILL'), 65000)
     try {
       worker.stdin.write(JSON.stringify(cmd) + '\n')
       const line = await lines.next()
@@ -194,22 +181,19 @@ export function supervise(
         .object({
           code: z.int(),
           stdout: z.string().max(8000000),
+          noQuota: z.boolean().optional(),
           memory: z.int().positive(),
-          port: z.int().min(1).max(65535),
         })
         .parse(JSON.parse(line.value))
-      if (port && r.port !== port) throw Error('PORT_CHANGED')
-      port = r.port
       peak = Math.max(peak, r.memory)
       return r
     } finally {
-      clearTimeout(timeout)
+      if (timeout) clearTimeout(timeout)
     }
-  })
+  }, write)
   return {
     cli,
     memory: () => peak,
-    port: () => port,
     close: async (collect): Promise<Closed> => {
       worker.stdin.end()
       let timer: NodeJS.Timeout | undefined
@@ -228,8 +212,7 @@ export function supervise(
       let result: Closed
       try {
         if (code !== 0) return { error: failure(code) }
-        const { session, agent, turns } = cli.identity()
-        const evidence = history && readEvidence(history, session, agent, turns)
+        const evidence = history && readEvidence(history, cli.identity())
         result = { files: collect ? collectFiles(work, tracked) : [], ...(evidence ? { evidence } : {}) }
       } catch (e) {
         return { error: diagnostic(e, 'DELIVERY_INVALID') }

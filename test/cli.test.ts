@@ -6,7 +6,7 @@ import { DatabaseSync } from 'node:sqlite'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { fixture } from './fixture.ts'
 import { Engine } from '../src/engine/index.ts'
-import { FakeOrca } from '../src/executor/fake.ts'
+import { FakeExecutor } from '../src/executor/fake.ts'
 
 test('CLI preview, pin, run, resume, status, report, export and cancel across processes', (t) => {
   const { source, root } = fixture(t)
@@ -44,7 +44,7 @@ test('CLI preview, pin, run, resume, status, report, export and cancel across pr
   writeFileSync(join(state, first.run_id, proof.patch + '.patch'), 'broken')
   assert.match(cli('report', ...id), /Candidate 2 failed snapshot_invalid/)
   assert.throws(() => cli(...rejected), /\bsnapshot_invalid\b/)
-  const engine = new Engine(state, new FakeOrca())
+  const engine = new Engine(state, new FakeExecutor())
   const pending = engine.start({
     principal: 'local',
     key: 'pending',

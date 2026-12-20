@@ -19,7 +19,7 @@ export type Fault =
   | 'wait_once'
   | 'no_change'
 type Session = { job: Job; fault?: Fault; turn: number; waits: number }
-export class FakeOrca implements Executor {
+export class FakeExecutor implements Executor {
   private faults: Record<string, Fault>
   private sessions = new Map<string, Session>()
   readonly calls: { role: string; model: string; op: string }[] = []

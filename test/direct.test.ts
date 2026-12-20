@@ -7,16 +7,15 @@ import { fixture } from './fixture.ts'
 import { Bridge } from '../src/raft/index.ts'
 import { FakeRaft } from '../src/raft/fake.ts'
 import { Engine } from '../src/engine/index.ts'
-import { FakeOrca } from '../src/executor/fake.ts'
+import { FakeExecutor } from '../src/executor/fake.ts'
 import { yaml } from '../src/config/index.ts'
-import { Orca } from '../src/orca/cli.ts'
-import { Remote } from '../src/orca/client.ts'
-import { serveLane } from '../src/orca/protocol.ts'
-import { connect, listen } from '../src/orca/ipc.ts'
-import { pack, restore } from '../src/orca/files.ts'
-import { args, loginFile } from '../src/orca/sandbox.ts'
-import { prepare } from '../src/orca/pool.ts'
-import { validateWait } from '../src/executor/index.ts'
+import { Direct, command, parseStream } from '../src/direct/cli.ts'
+import { Remote } from '../src/direct/client.ts'
+import { serveLane } from '../src/direct/protocol.ts'
+import { connect, listen } from '../src/direct/ipc.ts'
+import { pack, restore } from '../src/direct/files.ts'
+import { args, loginFile } from '../src/direct/sandbox.ts'
+import { prepare } from '../src/direct/pool.ts'
 
 const alpha = { agent: 'claude', family: 'claude', model: 'alpha', effort: 'high' as const }
 const beta = { agent: 'codex', family: 'openai', model: 'beta', effort: 'high' as const }
@@ -33,127 +32,66 @@ const cfg = {
 }
 const uid = process.getuid!()
 
-// Synthetic --json envelopes derived from the v1.4.316 CLI contracts.
-// No provider login or host daemon is used.
-function transcript(
-  agent: string,
-  change: (key: string, data: Record<string, unknown>) => void = () => {},
-) {
-  const session = randomUUID(),
-    request = randomUUID()
-  const calls: string[][] = []
-  let prompt = '',
-    waits = 0
-  const cli = new Orca(async (a) => {
-    calls.push(a)
-    const key = a.slice(0, 2).join(' ')
-    if (key === 'agent send') prompt = a[3]
-    const map: Record<string, Record<string, unknown>> = {
-      'status --json': { runtime: { reachable: true, runtimeId: 'r', appVersion: '1.4.316' } },
-      'agent installed': { agents: [{ id: agent }] },
-      'agent models': {
-        agent,
-        origin: 'provider',
-        models: [{ id: agent === 'claude' ? 'alpha' : 'beta' }],
-      },
-      'account list': {
-        rateLimits: { [agent]: { session: { usedPercent: 14 }, weekly: null, status: 'ok' } },
-      },
-      'repo add': { repo: { id: 'project', kind: 'folder', path: '/work' } },
-      'agent launch': {
-        worktreeId: 'project::/work::workspace:' + randomUUID(),
-        outcome: { kind: 'structured', sessionId: session },
-      },
-      'agent send': {
-        status: 'accepted',
-        receipt: {
-          v: 1,
-          kind: 'chat',
-          orcaSessionId: session,
-          requestId: request,
-          delivery: 'admitted_submitted',
-          chat: { sessionId: session, operationId: 'a', epoch: 'e', fence: 1, fingerprint: 'f' },
-        },
-      },
-      'agent wait': {
-        orcaSessionId: session,
-        requestId: request,
-        status: 'done',
-        turn: 'own',
-        outcome: 'success',
-      },
-      'agent read': {
-        orcaSessionId: session,
-        kind: 'chat',
-        source: 'chat',
-        agent,
-        state: 'done',
-        limited: false,
-        entries: [
-          { kind: 'message', role: 'user', text: prompt },
-          { kind: 'message', role: 'assistant', text: '{"verdict":"pass","findings":[]}' },
-        ],
-      },
-    }
-    if (key === 'agent wait' && !waits++)
-      map[key] = { status: 'timed_out', requestId: request, orcaSessionId: session }
-    const result = map[key]
-    assert.ok(result, key)
-    change(key, result)
-    return {
-      code: result.status === 'timed_out' ? 2 : 0,
-      stdout: JSON.stringify({ ok: true, id: randomUUID(), result, _meta: { runtimeId: 'r' } }),
-    }
-  })
-  return { cli, calls, session, request }
+function transcript(agent: string, change?: (key: string, r: Record<string, unknown>) => void) {
+  const native = randomUUID()
+  const cli = new Direct(async (cmd) => {
+    if ('check' in cmd) return { code: 0, stdout: '' }
+    const r = { entries: [{}, { text: '{"verdict":"pass","findings":[]}' }] }
+    change?.('agent read', r)
+    return stream(agent, native, r.entries.at(-1)?.text ?? '')
+  }, true)
+  return { cli }
 }
-
-test('Orca 1.4.316 checks catalog, usage, empty launch, same request waits and transcript', async () => {
-  const { cli, calls, request } = transcript('claude')
-  assert.deepEqual(await cli.check(alpha.agent, ['alpha']), { session: 14, week: null })
-  await cli.launch(alpha)
-  const receipt = await cli.send('brief')
-  assert.equal(validateWait(receipt, await cli.wait(receipt)), false)
-  assert.equal(validateWait(receipt, await cli.wait(receipt)), true)
-  assert.ok((await cli.read(receipt)).complete)
-  assert.equal(calls.filter((a) => a[1] === 'send').length, 1)
-  assert.equal(calls.filter((a) => a[1] === 'wait' && a[2] === request).length, 2)
-  assert.ok(!calls.find((a) => a[1] === 'launch')!.includes('--prompt'))
-})
-test('Orca rejects version drift, terminal, fork, cancelled/shared done, stale and truncated transcripts', async () => {
-  for (const [target, patch] of [
-    ['status --json', { runtime: { reachable: true, appVersion: '1.4.315', runtimeId: 'r' } }],
-    ['agent installed', { agents: [] }],
-    ['agent models', { models: [] }],
-    ['agent launch', { worktreeId: 'wrong' }],
-    ['agent launch', { outcome: { kind: 'terminal' } }],
-    ['agent send', { receipt: { kind: 'chat' } }],
-    ['agent wait', { turn: 'shared' }],
-    ['agent wait', { outcome: 'cancellation' }],
-    ['agent wait', { requestId: randomUUID() }],
-    [
-      'agent read',
-      { limited: true, entries: [{ kind: 'message', role: 'assistant', text: 'cut', shortened: true }] },
-    ],
-    ['agent read', { entries: [] }],
-    ['agent read', { state: 'working' }],
-  ] as const) {
-    const { cli } = transcript('claude', (key, r) => {
-      if (target === key) Object.assign(r, patch)
-    })
-    await assert.rejects(async () => {
-      await cli.check('claude', ['alpha'])
-      await cli.launch(alpha)
-      const receipt = await cli.send('go')
-      await cli.wait(receipt)
-      validateWait(receipt, await cli.wait(receipt))
-      await cli.read(receipt)
-    }, target)
+function stream(agent: string, native: string, text: string) {
+  const rows =
+    agent === 'claude'
+      ? [
+          { type: 'system', subtype: 'init', session_id: native },
+          { type: 'assistant', session_id: native, message: { model: 'alpha' } },
+          { type: 'result', subtype: 'success', is_error: false, session_id: native, result: text },
+        ]
+      : [
+          { type: 'thread.started', thread_id: native },
+          { type: 'turn.started' },
+          { type: 'item.completed', item: { type: 'agent_message', text } },
+          { type: 'turn.completed' },
+        ]
+  return { code: 0, stdout: rows.map((x) => JSON.stringify(x)).join('\n') }
+}
+test('direct structured output, native resume IDs, errors and reroute', async () => {
+  for (const actor of [alpha, beta]) {
+    const native = randomUUID()
+    const raw = stream(actor.agent, native, 'answer')
+    const r = parseStream(actor.agent, raw)
+    assert.equal(r.text, 'answer')
+    assert.throws(() => parseStream(actor.agent, raw, randomUUID()))
+    assert.throws(() => parseStream(actor.agent, { ...raw, code: 1 }))
+    assert.throws(() =>
+      parseStream(actor.agent, { code: 0, stdout: raw.stdout.split('\n').slice(0, -1).join('\n') }),
+    )
+    const args = command(actor, true, native)
+    assert.equal(args[args.indexOf(native) - 1], actor === alpha ? '--resume' : 'resume')
+    assert.ok(!args.includes('--ephemeral'))
+    if (actor === alpha)
+      assert.throws(() =>
+        parseStream(actor.agent, {
+          ...raw,
+          stdout: raw.stdout.replace('"is_error":false', '"is_error":true'),
+        }),
+      )
+    else {
+      const lines = raw.stdout.split('\n')
+      lines.splice(
+        2,
+        0,
+        JSON.stringify({
+          type: 'item.completed',
+          item: { type: 'error', message: 'model rerouted: beta -> beta2 (reason)' },
+        }),
+      )
+      assert.equal(parseStream('codex', { code: 0, stdout: lines.join('\n') }).rerouted, 'beta2')
+    }
   }
-  const { cli } = transcript('claude', (key, r) => {
-    if (key === 'account list') delete r.rateLimits
-  })
-  assert.equal(await cli.check('claude', ['alpha']), null)
 })
 test('Unix IPC requires both peer UIDs, rejects unknown operations before launch', async (t) => {
   const { root } = fixture(t),
@@ -202,7 +140,7 @@ test('seat may not inherit auth or host filesystem and file transfer refuses esc
 })
 async function pair(
   t: TestContext,
-  customize?: (seat: import('../src/orca/sandbox.ts').Sandbox, write: boolean, agent: string) => void,
+  customize?: (seat: import('../src/direct/sandbox.ts').Sandbox, write: boolean, agent: string) => void,
 ) {
   const { root, source } = fixture(t),
     path = join(root, 'ipc'),
@@ -219,9 +157,9 @@ async function pair(
     reserve,
     (slot, write, files) => {
       const { cli } = transcript(slot.agent)
-      const seat: import('../src/orca/sandbox.ts').Sandbox = {
+      const seat: import('../src/direct/sandbox.ts').Sandbox = {
         cli,
-        port: () => 12345,
+
         memory: () => 250,
         close: async (collect) => ({
           evidence: {
@@ -313,7 +251,7 @@ test('real socket and full pilot lifecycle: quiescent snapshot, evidence gate, C
 })
 test('stop timeout keeps stop_pending without releasing evidence', async (t) => {
   const { source, root } = fixture(t)
-  const exec = Object.assign(new FakeOrca(), {
+  const exec = Object.assign(new FakeExecutor(), {
     stopMs: 20,
     stop: async () => new Promise<void>(() => {}),
   })
@@ -336,7 +274,7 @@ test('measured peak reserves headroom and pending launch waits for both seat rel
     () => {},
     (slot) => ({
       cli: transcript(slot.agent).cli,
-      port: () => 12345,
+
       memory: () => (slot.agent === 'codex' ? 390 : 200),
       close: async () => ({ files: [] }),
     }),
@@ -383,7 +321,7 @@ test('same-role changes to the frozen grant and duplicate dispatches are refused
 
 test('confirmed rejection releases both queue and seat, keeps diagnostics and permits the next run', async (t) => {
   let fault = ''
-  const { engine, source, config, errors } = await pair(t, (seat, write, agent) => {
+  const { engine, source, config, errors } = await pair(t, (seat, write) => {
     if (!write) return
     const mode = fault
     if (mode === 'NO_QUOTA' || mode === 'LOGIN_REQUIRED') {
@@ -398,16 +336,10 @@ test('confirmed rejection releases both queue and seat, keeps diagnostics and pe
       seat.cli.launch = async () => {
         throw Error('ignored')
       }
-    if (mode === 'FINAL_MISSING' || mode === 'truncated') {
-      seat.cli = transcript(agent, (key, r) => {
-        if (key !== 'agent read') return
-        r.limited = true
-        r.entries = [
-          ...Array(99).fill({ kind: 'tool', name: 'example', shortened: true }),
-          { kind: 'message', role: 'assistant', text: 'done', shortened: mode === 'FINAL_MISSING' },
-        ]
-      }).cli
-    }
+    if (mode === 'FINAL_MISSING')
+      seat.cli.read = async () => {
+        throw new (await import('../src/direct/cli.ts')).MissingFinal()
+      }
   })
   const request = {
     ...(yaml(readFileSync('examples/request.yaml', 'utf8')) as object),
@@ -420,7 +352,6 @@ test('confirmed rejection releases both queue and seat, keeps diagnostics and pe
     'LOGIN_REQUIRED',
     'LAUNCH_FAILED',
     'FINAL_MISSING',
-    'truncated',
   ]) {
     fault = mode
     const id = engine.start({ key: mode, principal: 'pilot', repo: source, config, request })
@@ -428,17 +359,9 @@ test('confirmed rejection releases both queue and seat, keeps diagnostics and pe
     assert.equal(result.status, 'complete', mode)
     assert.equal(result.unconfirmed_stops, 0, mode)
     const candidate = result.candidates[0]
-    if (mode === 'truncated') {
-      assert.equal(candidate.status, 'eligible')
-      assert.match(engine.report(id), /对话记录已截断/)
-      assert.equal(candidate.tests, 1)
-      assert.equal(candidate.reviews, 1)
-    } else {
-      assert.equal(candidate.status, 'failed')
-      if (mode === 'FINAL_MISSING') assert.match(engine.report(id), /对话记录已截断/)
-      assert.equal(candidate.reason, mode.toLowerCase())
-      assert.throws(() => engine.patch(id, 1), /NOT_ELIGIBLE/)
-    }
+    assert.equal(candidate.status, 'failed')
+    assert.equal(candidate.reason, mode.toLowerCase())
+    assert.throws(() => engine.patch(id, 1), /NOT_ELIGIBLE/)
   }
   assert.deepEqual(errors, [])
 })
@@ -462,31 +385,6 @@ test('unconfirmed stop never frees capacity on the arena or the controller', asy
   const other = pool.open(alpha, true, [], ac.signal)
   setTimeout(() => ac.abort(), 50)
   await assert.rejects(other, /abort/i)
-})
-
-test('shortened tool output cannot excuse a missing user turn in a full window', async () => {
-  for (const [limited, hasUser] of [
-    [false, false],
-    [false, true],
-    [true, false],
-  ] as const) {
-    const { cli } = transcript('claude', (key, r) => {
-      if (key !== 'agent read') return
-      r.limited = limited
-      r.entries = [
-        ...(hasUser ? [{ kind: 'message', role: 'user', text: 'brief' }] : []),
-        { kind: 'tool', name: 'tool', shortened: true },
-        { kind: 'message', role: 'assistant', text: 'done' },
-      ]
-    })
-    await cli.check('claude', ['alpha'])
-    await cli.launch(alpha)
-    const receipt = await cli.send('brief')
-    await cli.wait(receipt)
-    assert.equal(validateWait(receipt, await cli.wait(receipt)), true)
-    if (!limited && !hasUser) await assert.rejects(cli.read(receipt), /STALE_TRANSCRIPT/)
-    else assert.equal((await cli.read(receipt)).truncated, true)
-  }
 })
 
 for (const selection of ['manual', 'auto'])
@@ -629,4 +527,59 @@ test('auto selection freezes with the workflow, prefers fewer findings, and rech
   }
   assert.throws(() => engine.patch(id, 2), /mismatch/)
   assert.equal(engine.status(id).eligible, 1)
+})
+
+test('bad writer model and exhausted CLI quota stop before tests and review, releasing the reservation', async (t) => {
+  let quota = false
+  const { engine, source, config, ops } = await pair(t, (seat, write) => {
+    if (!write) return
+    if (quota)
+      seat.cli = new Direct(
+        async (req) =>
+          'check' in req
+            ? { code: 0, stdout: '' }
+            : { code: 1, stdout: '{"type":"assistant","error":"rate_limit"}' },
+        true,
+      )
+    else {
+      const close = seat.close
+      seat.close = async (collect) => {
+        const r = await close(collect)
+        if (!r.error && r.evidence) r.evidence.actual = 'incorrect'
+        return r
+      }
+    }
+  })
+  for (const code of ['model_mismatch', 'no_quota']) {
+    quota = code === 'no_quota'
+    const request = {
+      ...(yaml(readFileSync('examples/request.yaml', 'utf8')) as object),
+      workflow: 'solo',
+    }
+    const id = engine.start({ key: code, principal: 'pilot', repo: source, config, request })
+    const r = await engine.run(id)
+    assert.equal(r.unconfirmed_stops, 0)
+    assert.equal(r.candidates[0].reason, code)
+    assert.equal(r.candidates[0].tests + r.candidates[0].reviews, 0)
+    assert.match(engine.report(id), /额度未知/)
+  }
+  assert.equal(ops.size, 2)
+})
+test('repair commands resume the exact native session and reject a different completion', async () => {
+  for (const actor of [alpha, beta]) {
+    let count = 0
+    const native = randomUUID()
+    const cli = new Direct(async (req) => {
+      if ('check' in req) return { code: 0, stdout: '' }
+      if (count++) assert.ok(req.args.includes(native))
+      return stream(actor.agent, count === 3 ? randomUUID() : native, 'ok')
+    }, false)
+    await cli.check(actor.agent, [actor.model])
+    await cli.launch(actor)
+    for (let i = 0; i < 3; i++) {
+      const receipt = await cli.send('test')
+      assert.equal((await cli.wait(receipt)).outcome, i === 2 ? 'failure' : 'success')
+      if (i !== 2) await cli.read(receipt)
+    }
+  }
 })

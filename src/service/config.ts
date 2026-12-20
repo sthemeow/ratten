@@ -21,7 +21,7 @@ const config = z.strictObject({
   executor: z.union([
     z.strictObject({ mode: z.literal('simulation') }),
     z.strictObject({
-      mode: z.literal('orca'),
+      mode: z.literal('direct'),
       address: z.string().regex(/^unix:\/\/\/srv\/racer\/ipc\/[A-Za-z0-9_-]+\.sock$/),
     }),
   ]),

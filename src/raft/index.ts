@@ -190,7 +190,7 @@ export class Bridge {
         const label = 'Racer ' + r.id + ' candidate=' + cmd.candidate
         const bytes = engine.patch(r.id, cmd.candidate)
         if (
-          (s.mode === 'orca' || r.owner) &&
+          (s.mode === 'direct' || r.owner) &&
           cmd.op === 'export' &&
           !db.picked(r.id, cmd.candidate, m.sender.id, sha(bytes))
         )

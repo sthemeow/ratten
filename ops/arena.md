@@ -1,4 +1,4 @@
-# Orcaft R2 试点
+# Racer R3 试点
 
 这一版提供真实执行服务和 Raft 成员端适配器。离线验证使用真实 Linux Unix socket、系统 Python 的 SO_PEERCRED、临时仓库和 SQLite。测试中用 v1.4.316 源码构造 CLI 回执，未用真实模型、真实用户凭据或生产 Raft。以下是获准联调后的步骤。预检可能联网查询模型目录、认证与额度，启动服务后发起任务会产生费用。
 
@@ -9,7 +9,7 @@
 | 项目 | 要求 |
 | --- | --- |
 | apt | Ubuntu 发行版 bubblewrap、python3、git、ca-certificates。只用 /usr/bin/bwrap 和 /usr/bin/python3，不修改全局内核开关或 AppArmor |
-| Node 与 Orca | /opt/node-v24.24.0/bin/node 和 /opt/orca-server-1.4.316/bin/orca-ide。root 持有，普通用户不可写 |
+| Node | /opt/node-v24.24.0/bin/node。root 持有，普通用户不可写 |
 | npm | 在 /opt/orcaft-tools 下全局安装 @anthropic-ai/claude-code@2.1.353 与 @openai/codex@0.179.0，保留平台可选依赖和安装步骤，确保 bin/claude 与 bin/codex 可执行且 root 持有 |
 | Linux 身份 | racer 与 orca-racer 为不同的非特权用户，各自启用 linger。共享目录 /srv/racer/ipc 为 2770，属主 orca-racer，组 racer-ipc，组内只放两个用户 |
 | 服务代码 | 各自在 ~/orcaft 按同一审定提交安装，互相不可写。各自设置 umask 077 并用固定版本 Node 执行 npm ci --ignore-scripts --no-audit --no-fund |
@@ -21,7 +21,7 @@
    - ~/seats/claude-a/.claude/.credentials.json
    - ~/seats/codex-a/.codex/auth.json
 2. 每个临时席位只挂自己的登录文件，写入不了原件。凭据可被该席位读取，过期后须在外部重新登录。没有默认账号兜底。每次启动创建新的私有 ~/work/home-*，只将它挂为该席位的 HOME。正常退出并提取型号后清理，异常断电、停止未确认或清理失败时可能留有原始会话，须由该账号核实进程已退出再清理，不要上传或备份这些目录。初始配置只给两席，若要四席须增加两套独立目录和相应登录。将 actors 中占位型号替换为各账号实际可用的固定 ID。
-3. 进入 ~/orcaft 后运行以下预检。它逐席真建 PID 命名空间、验证命令行版本和登录，再启动仅回环、无配对、无自动升级的临时服务。核对 status.runtime.appVersion、installed、agent models 和 account list。缺任一必要条件拒绝启动，用量接口不可读标 unknown。每席用 `serve --port 0 --json` 让系统分配端口，从 `orca_server_ready.boundEndpoint` 读取实际端口，核对 127.0.0.1、配对禁用和本机 status 的 runtimeId。输出仅有版本、席位名、预检当次端口、额度百分比、内存和容量，不含账号原文。
+3. 在 ~/orcaft 运行以下预检。执行端逐席启动 bwrap 验证 CLI 固定版本和登录。模型清单由配置指定，实际型号在任务返回后校验。额度未知允许启动，明确的额度错误记 no_quota，释放席位。
 
    ```sh
    export PATH=/opt/node-v24.24.0/bin:/usr/bin:/bin
@@ -45,20 +45,18 @@
 
 ```yaml
 executor:
-  mode: orca
+  mode: direct
   address: unix:///srv/racer/ipc/arena-a.sock
 ```
 
-将受信工作流目录的 models.yaml 中 alpha 和 beta 的值分别换成 arena.yaml 两个实际 actor 的完整对象。模型、家族、CLI、推理强度须一致。示例工作流专用于离线测试，真实联调建议另建配置副本，将 stepMs 和 runMs 分别调至 180000 与 900000，使用获准的测试套件、预算和任务单。先 check 再 start。同一 racer 用户下不要同时运行 orca 和 simulation 实例。它们共用主机队列，实际会话容量不同会触发 HOST_POLICY_MISMATCH。两端须同时更新到同一版本，R2.3 的停止回执协议和执行配置摘要已变化。真实模式与模拟模式切换前必须排空已接收命令、运行和回帖，核实现场后再改配置。执行服务身份、配置摘要或版本不符会拒绝执行，绝不回退模拟。
+将受信工作流目录的 models.yaml 中 alpha 和 beta 的值分别换成 arena.yaml 两个实际 actor 的完整对象。模型、家族、CLI、推理强度须一致。示例工作流专用于离线测试，真实联调建议另建配置副本，将 stepMs 和 runMs 分别调至 180000 与 900000，使用获准的测试套件、预算和任务单。先 check 再 start。同一 racer 用户下不要同时运行 direct 和 simulation 实例。它们共用主机队列，实际会话容量不同会触发 HOST_POLICY_MISMATCH。两端须同时更新到同一版本，R3 的停止回执协议和执行配置摘要已变化。真实模式与模拟模式切换前必须排空已接收命令、运行和回帖，核实现场后再改配置。执行服务身份、配置摘要或版本不符会拒绝执行，绝不回退模拟。
 
 ### 热点验证与结果边界
 
 - 只允许认证过的对端操作。控制端传递冻结计划、摘要、步骤身份及文件，执行端匹配声明的角色和目录，按模板构造指令。同 run 同 step 只允许启动一次。双方通过连接本身读取对方实际 UID。协议没有传入 shell、环境变量或宿主目标路径的操作。身份认证信任 racer 控制进程给出的计划，不能抵御该身份自身被接管。
-- 每次只传普通文件、路径和执行位，最多 2000 个文件、16 MiB。写手和审核席分别绑定可写、只读的 /work 副本。使用 repo add --kind folder，避免执行仓库初始化或共享 Git 元数据。临时目录不提供 Git 历史。任务与匿名补丁组成的首条 CLI 消息上限 120000 字节；CLI 参数可能在主机进程列表可见，禁止包含秘密。
-- 先空启动 structured，核对 send 和 wait 的会话号、请求号，超时只续等原请求。只有 done + own + success 才读本回合最终答复，写手还须通过封存与验收。1.4.316 的 agent read 最多返回末尾 100 条，没有翻页参数。用 state=done 核实最后一条助手回复属于本回合。仅旧记录缺失或被缩短时，报告提示「对话记录已截断」，完整的最终答复仍可用。末条缺失、缩短或未完成时记 final_missing。SQLite 的 transcript 回执只记轮次、窗口可见条数和截断标志，联调时逐回合核对，截断时不能从窗口推算历史总条数。
-- 席位退出后才收集写手文件。以输入清单认定已跟踪文件，保留修改和删除。用独立临时 Git 目录按工作区 .gitignore 规则筛选新增文件，跳过 node_modules/，交付范围内的软链接和硬链接仍会被拒绝。即使退出码非零或交付物不合规，只要已确认退出就释放席位并给出失败原因。未确认退出或 15 秒内没有收到停止确认时保留 stop_pending 和名额，核实现场后处理，不能靠删库重发。临时席没有图形现场查看，既有共享 Orca 不接任务。
-- 试点以 CLI 本地记录核对型号。使用普通持久化 chat，不启用 ephemeral 或 persistSession=false。席位进程确认退出后，执行端按 Orca 会话编号从 agent-session-domain.db 的 agent_session_records.providerHandleChain 取唯一原生会话编号。只读该会话的记录，不按最新时间猜测。向控制端传递编号、型号、来源、观察条数和换型标记，原始会话不进入回帖。
-- Claude 逐条读取 projects 下对应 JSONL 的 assistant message.model。Codex 读取 sessions 下同一 rollout 的 session_meta.id 和每轮 turn_context.model。后者记录当轮配置。若 journal_items 有该线程的 model/rerouted 通知，报告使用最后一次 toModel 并标记中途换型。这是按本地记录判断，不能独立证明提供方的后端路由。
-- 每个作者和审阅者都须符合计划的型号、工具及家族，作者与审阅者家族互异。缺少可关联记录、型号不符、换型分别标 model_missing、model_mismatch、model_switched，均不计通过。联调须核对真实 CLI 文件路径、会话库格式及换型通知。请使用固定完整型号，别名与记录不一致也会被拒绝。
+- 每次只传普通文件、路径和执行位，最多 2000 个文件、16 MiB。写手和审核席分别绑定可写、只读的 /work 副本。模型在 /work 读取源文件，无 Git 历史。提示词通过标准输入发送，最高 120000 字节，单轮标准输出上限 8000000 字节。超限时该轮失败。
+- 直接运行 claude -p --verbose --output-format stream-json 或 codex exec --json。写手可以编辑工作区，审核端使用只读挂载。两者都要有完整的成功事件、最终回复和正常退出码。审核格式修复使用同一席位的 --resume 或 exec resume，加上首轮返回的完整 UUID。子进程运行期间控制端持续等待同一个请求，取消通过关闭命名空间主管的输入结束整席。
+- Claude 逐条读取主会话 assistant.message.model。Codex 通过 thread.started 的 thread_id 关联退出后的 rollout，读取 session_meta.id 和每轮 turn_context.model。实时输出中的 item.completed 错误项 model rerouted 记录换后型号。该事件不随 rollout 保存。未使用 --ephemeral。本地记录无法独立证明后端路由。
+- 写手或审核席型号缺失、换型或不符会在该步骤提前失败，不继续派工。交付物按原始清单和 Git 忽略规则收集，停止未确认时保留席位。
 - 人工选择为默认值。将工作流改为 selection: auto 可在私聊自动选定合格候选，优先审核发现问题总数少的，同分取计划中靠前的一份。自动选定记录独立的 auto/ 事件，不会推送。负责人在自己的私聊导出时重新校验模型记录、封存树和补丁摘要。
 - 首次试点先核对真实 CLI JSON、实际登录路径、模型可用性、内存、只读挂载、会话退出和取消后的资源回收。沙箱共享主机网络且账号可读，缺少专用模型网关，勿接入敏感仓库。先停止成员，再停止执行服务。备份时一并保存执行端 operations.db，避免丢失防重派记录。

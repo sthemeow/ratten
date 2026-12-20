@@ -85,7 +85,7 @@ export function summary(run: Run) {
     status: run.status !== 'running' && run.stopPending > 0 ? 'stop_pending' : run.status,
     outcome: run.status === 'running' ? null : run.status,
     unconfirmed_stops: run.stopPending,
-    mode: pilot ? 'orca' : 'offline_simulation',
+    mode: pilot ? 'direct' : 'offline_simulation',
     eligible: candidates.filter((c) => c.status === 'eligible').length,
     candidates,
   }
@@ -96,9 +96,9 @@ export function render(run: Run) {
   if (!/^[0-9a-f-]{36}$/.test(r.run_id)) throw Error('INVALID_ID')
   return [
     ...(run.truncated ? ['Transcript truncated (对话记录已截断).'] : []),
-    ...(r.mode === 'orca'
+    ...(r.mode === 'direct'
       ? [
-          'CLI session records (本地会话记录). No live GUI.',
+          'CLI session records (本地会话记录). 额度未知。',
           ...run.plan.steps
             .filter((s) => s.actor)
             .map((s, i) => {
@@ -127,7 +127,7 @@ export function render(run: Run) {
             }),
         ]
       : []),
-    (r.mode === 'orca' ? 'Orcaft pilot ' : 'Racer R0 (simulated) ') +
+    (r.mode === 'direct' ? 'Orcaft pilot ' : 'Racer R0 (simulated) ') +
       r.run_id +
       ' ' +
       r.status +

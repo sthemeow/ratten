@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { readFileSync } from 'node:fs'
 import { fixture } from './fixture.ts'
 import { Engine } from '../src/engine/index.ts'
-import { FakeOrca } from '../src/executor/fake.ts'
+import { FakeExecutor } from '../src/executor/fake.ts'
 import { Bridge } from '../src/raft/index.ts'
 import { FakeRaft } from '../src/raft/fake.ts'
 import { policySchema, type Envelope, type Policy } from '../src/raft/port.ts'
@@ -34,7 +34,7 @@ function setup(t: TestContext, limits?: Limits) {
     repositories: { demo: { repo: source, config: 'examples', protectedPaths: [] } },
   }
   const raft = new FakeRaft(identity)
-  const executor = new FakeOrca()
+  const executor = new FakeExecutor()
   const engine = new Engine(join(root, 'engine'), executor)
   const file = join(root, 'mail.db')
   let clock = Date.now(),

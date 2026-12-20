@@ -6,7 +6,7 @@ import { tmpdir } from 'node:os'
 import { yaml } from '../config/index.ts'
 import { git } from '../seal/index.ts'
 import { Engine } from '../engine/index.ts'
-import { FakeOrca } from '../executor/fake.ts'
+import { FakeExecutor } from '../executor/fake.ts'
 import { FakeRaft } from '../raft/fake.ts'
 import { policySchema } from '../raft/port.ts'
 import { member } from '../raft/member.ts'
@@ -22,7 +22,7 @@ policy.repositories.demo.repo = repo
 writeFileSync(policyFile, JSON.stringify(policy))
 const { server, self, handle } = policy
 const raft = new FakeRaft({ server, self, handle })
-const engine = new Engine(state, new FakeOrca())
+const engine = new Engine(state, new FakeExecutor())
 const runner = member({ state, policyFile, raft, engine })
 const [agent, human] = policy.rooms.map((r) => r.senders[0])
 const task = randomUUID()

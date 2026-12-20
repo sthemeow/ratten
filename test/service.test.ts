@@ -83,11 +83,11 @@ test('profile/0600 credential selection rejects unsafe ownership surface and mis
   unlinkSync(key)
   writeFileSync(key, login.apiKey + '\n', { mode: 0o600 })
   assert.equal(preflight(read()), login.apiKey)
-  save(path, { ...cfg, executor: { mode: 'orca', address: 'unix:///srv/racer/ipc/worker.sock' } })
-  assert.equal(read().cfg.executor.mode, 'orca')
+  save(path, { ...cfg, executor: { mode: 'direct', address: 'unix:///srv/racer/ipc/worker.sock' } })
+  assert.equal(read().cfg.executor.mode, 'direct')
   for (const patch of [
     { origin: 'http://localhost' },
-    { executor: { mode: 'orca', address: 'unix:///tmp/a.sock' } },
+    { executor: { mode: 'direct', address: 'unix:///tmp/a.sock' } },
     { identity: { profileDir: dir, credentialFile: key } },
     { token: 'no' },
   ]) {

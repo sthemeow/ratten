@@ -4,7 +4,7 @@ import { randomUUID as id } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fixture } from './fixture.ts'
-import { FakeOrca } from '../src/executor/fake.ts'
+import { FakeExecutor } from '../src/executor/fake.ts'
 import { Engine } from '../src/engine/index.ts'
 import { Bridge } from '../src/raft/index.ts'
 import { FakeRaft } from '../src/raft/fake.ts'
@@ -31,7 +31,7 @@ function setup(t: TestContext) {
     repositories: { demo: { repo: source, config: 'examples' } },
   }
   const raft = new FakeRaft(who)
-  const fake = new FakeOrca()
+  const fake = new FakeExecutor()
   const engine = new Engine(join(root, 'engine'), fake)
   const file = join(root, 'dm.db')
   const create = () => new Bridge({ file, engine, raft, policy: () => policy })

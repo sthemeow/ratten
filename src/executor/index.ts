@@ -4,6 +4,7 @@ export type Receipt = { session: string; request: string }
 export type Wait = Receipt & {
   status: 'done' | 'timed_out' | 'fenced' | 'refused' | 'unproven'
   blockedOn?: string
+  noQuota?: boolean
   turn?: 'own' | 'shared'
   outcome?: 'success' | 'failure' | 'cancellation'
 }
@@ -48,6 +49,7 @@ export class ConfirmedFailure extends Failure {}
 export function validateWait(r: Receipt, w: Wait) {
   if (!r.request || !r.session || w.request !== r.request || w.session !== r.session)
     throw new Failure('unbound', true)
+  if (w.noQuota) throw new Failure('no_quota')
   if (w.blockedOn) throw new Failure('blocked')
   if (w.status === 'timed_out') return false
   if (w.status !== 'done' || w.turn !== 'own') throw new Failure('unproven', true)
