@@ -1,0 +1,9 @@
+version: 1
+origin: https://raft.invalid
+identity:
+  profileDir: /home/racer/.config/orcaft/profile-a
+policyFile: /home/racer/.config/orcaft/arena-a.policy.yaml
+executor:
+  mode: simulation
+# Future executor, intentionally refused until R2:
+# executor: {mode: orca, address: "unix:///srv/racer/ipc/arena-a.sock"}

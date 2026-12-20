@@ -14,6 +14,7 @@
     "test": "node --test test/*.test.ts",
     "typecheck": "tsc --noEmit",
     "check": "npm run typecheck && npm test",
+    "service": "node src/cli/service.ts",
     "demo:raft": "node src/cli/raft-demo.ts"
   },
   "dependencies": {

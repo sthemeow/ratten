@@ -556,3 +556,70 @@ test('queued cancellations and status survive restart without charging the run d
   assert.equal(engine.status(waiting).eligible, 2)
   assert.equal(executor.calls.filter((c) => c.op === 'launch').length, 8)
 })
+test('a queued run can be cancelled even while the active model is waiting', async (t) => {
+  const { run, raft, bridge, send, executor } = setup(t, { runs: 1, sessions: 1 })
+  run()
+  run()
+  const wait = executor.wait.bind(executor)
+  const post = raft.post.bind(raft)
+  let cancel: Promise<void> | undefined
+  let release: () => void
+  const gate = new Promise<void>((resolve) => {
+    release = resolve
+  })
+  let timedOut = false
+  const timer = setTimeout(() => {
+    timedOut = true
+    release()
+  }, 4000)
+  raft.post = async (p) => {
+    await post(p)
+    if (p.content.endsWith(' cancelled')) release()
+  }
+  executor.wait = async (r, signal) => {
+    if (!cancel) {
+      const waiting = raft.posts.find((p) => p.content.endsWith('position=1'))!.content.split(' ')[1]
+      send('cancel run=' + waiting)
+      cancel = bridge.sync()
+      await gate
+    }
+    return wait(r, signal)
+  }
+  try {
+    await bridge.sync()
+    await cancel
+  } finally {
+    clearTimeout(timer)
+  }
+  assert.ok(cancel)
+  assert.equal(timedOut, false)
+  assert.equal(executor.calls.filter((c) => c.op === 'launch').length, 4)
+})
+test('unconfirmed model stop reserves the seat across restart until a late receipt', async (t) => {
+  const { run, runId, raft, bridge, executor, restart, engine } = setup(t, { runs: 1, sessions: 2 })
+  const stop = executor.stop.bind(executor)
+  let session = ''
+  executor.stop = async (h) => {
+    if (!session) {
+      session = h.session
+      throw Error('lost stop')
+    }
+    await stop(h)
+  }
+  run()
+  run()
+  await bridge.sync()
+  const first = runId()
+  const second = raft.posts.find((p) => p.content.endsWith('position=1'))!.content.split(' ')[1]
+  const row = engine.store.get(first)
+  assert.equal(row.stopPending, 1)
+  const consumer = restart()
+  await consumer.sync()
+  assert.equal(engine.store.get(second).deadline, 0)
+  const write = row.rows.find((r) => r.id.endsWith('.write') && r.status === 'unknown')!
+  assert.ok(write)
+  // First baseline then X and Y writes in stable claim order.
+  engine.store.confirmStop({ run: first, step: write.id, epoch: 2, until: 0 }, session)
+  await consumer.sync()
+  assert.equal(engine.status(second).eligible, 2)
+})

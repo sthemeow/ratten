@@ -3,3 +3,6 @@ node_modules/
 *.db*
 *.bundle
 *.patch
+credential.json
+*.key
+*.lock.db*

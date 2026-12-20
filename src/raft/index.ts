@@ -16,9 +16,11 @@ import {
 export interface Admission {
   enter(id: string): { position: number; capacity: number }
   finish(id: string): void
+  occupied(): string[]
 }
 type Options = {
   admission?: Admission
+  simulation?: boolean
   health?: (state: 'ok' | 'error') => void
   file: string
   raft: RaftPort
@@ -233,7 +235,7 @@ export class Bridge {
       content: 'Racer ' + id + (position ? ' queued position=' + position : ' accepted'),
     })
   }
-  private async advance() {
+  private async advance(deferred: Set<string>) {
     const { engine, raft, admission } = this.options
     if (this.signal?.aborted) return false
     const pending = this.journal.pending('races')
@@ -266,8 +268,45 @@ export class Bridge {
     }
     // Admission runs before network waits so arrival order is independent
     // of the time taken by permission checks. Always join all active jobs.
+    // A terminal report may precede a late stop receipt. Keep its capacity
+    // reserved until the engine can actually account for all sessions.
+    const ids = new Set(pending.map((r) => r.id))
+    for (const id of admission.occupied()) {
+      if (ids.has(id)) continue
+      const s = engine.status(id)
+      if (s.outcome !== null && !s.unconfirmed_stops) admission.finish(id)
+    }
     const admitted = pending.filter((r) => !admission.enter(r.id).position)
-    const results = await Promise.allSettled(admitted.map(runOne))
+    const joined = Promise.allSettled(admitted.map(runOne))
+    // Continue to receive cancellation and status while remote calls wait.
+    // There is still only one reader and no nested execution loop.
+    let notify: (() => void) | undefined
+    let done = false
+    void joined.then(() => {
+      done = true
+      notify?.()
+    })
+    try {
+      while (!done && !this.signal?.aborted) {
+        if (this.dirty) {
+          this.dirty = false
+          await this.receive()
+          for (const incoming of this.journal.pending('commands')) await this.process(incoming)
+          await this.flush(deferred)
+        } else {
+          await new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, 200)
+            notify = () => {
+              clearTimeout(timer)
+              resolve()
+            }
+          })
+        }
+      }
+    } finally {
+      await joined
+    }
+    const results = await joined
     for (const result of results) if (result.status === 'rejected') throw result.reason
     return results.some((r) => r.status === 'fulfilled' && r.value)
   }
@@ -302,7 +341,7 @@ export class Bridge {
           channel: m.channel,
           target: m.target,
           key,
-          content,
+          content: this.options.simulation ? 'Simulation ' + content : content,
           attachment,
           seen: exact.at(-1)!,
           exact,
@@ -338,7 +377,7 @@ export class Bridge {
       if (active()) await raft.presence('working')
       for (const incoming of this.journal.pending('commands')) await this.process(incoming)
       await this.flush(deferred)
-      while (await this.advance()) {
+      while (await this.advance(deferred)) {
         await this.flush(deferred)
         // A new hint may arrive while one batch is in flight. Check the
         // durable inbox before issuing the next batch (especially cancel).

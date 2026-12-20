@@ -1,0 +1,21 @@
+[Unit]
+Description=Orcaft Raft member %i
+StartLimitIntervalSec=180
+StartLimitBurst=5
+
+[Service]
+Type=exec
+WorkingDirectory=%h/orcaft
+Environment=PATH=/opt/node-v24.24.0/bin:/usr/bin:/bin
+UMask=0077
+NoNewPrivileges=yes
+LimitCORE=0
+ExecStartPre=/opt/node-v24.24.0/bin/node src/cli/service.ts check %h/.config/orcaft/%i.yaml
+ExecStart=/opt/node-v24.24.0/bin/node src/cli/service.ts start %h/.config/orcaft/%i.yaml
+KillMode=mixed
+TimeoutStopSec=90s
+Restart=on-failure
+RestartSec=15s
+
+[Install]
+WantedBy=default.target

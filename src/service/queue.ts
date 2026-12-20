@@ -94,6 +94,12 @@ export class HostQueue {
       }
     })
   }
+  occupied() {
+    return this.db
+      .prepare('SELECT id FROM jobs WHERE owner=? AND seat IS NOT NULL')
+      .all(this.owner)
+      .map((row) => String(row.id))
+  }
   finish(id: string) {
     this.tx(() => {
       this.db.prepare('UPDATE jobs SET done=1,seat=NULL WHERE owner=? AND id=?').run(this.owner, id)
