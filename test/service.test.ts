@@ -47,3 +47,35 @@ test('host queue serializes admission across identities with stable FIFO ranks, 
   a.close()
   next.close()
 })
+import { waitForRunner } from '../src/service/index.ts'
+test('delayed arena startup retries absent sockets but does not conceal configuration errors', async () => {
+  let tries = 0
+  const ac = new AbortController()
+  assert.equal(
+    await waitForRunner(
+      async () => {
+        if (++tries < 3)
+          throw Object.assign(Error('socket'), { code: tries === 1 ? 'ENOENT' : 'ECONNREFUSED' })
+        return 'ready'
+      },
+      ac.signal,
+      1,
+    ),
+    'ready',
+  )
+  await assert.rejects(
+    waitForRunner(
+      async () => {
+        throw Error('PEER_UID')
+      },
+      ac.signal,
+      1,
+    ),
+    /PEER_UID/,
+  )
+  ac.abort()
+  await assert.rejects(
+    waitForRunner(async () => 1, ac.signal, 1),
+    /abort/i,
+  )
+})

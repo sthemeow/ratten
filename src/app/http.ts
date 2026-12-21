@@ -112,6 +112,7 @@ export function http(cfg: Config, auth: Auth, jobs: Jobs) {
           return send({ ok: true })
         }
         if (op === 'history') return send(jobs.history(actor))
+        if (op === 'inspect') return send(jobs.inspect(actor, data))
         if (op === 'pick') return send(jobs.pick(actor, data))
         if (op === 'export') {
           const patch = jobs.export(actor, data)
@@ -133,7 +134,7 @@ export function http(cfg: Config, auth: Auth, jobs: Jobs) {
             ? 'BAD_REQUEST'
             : 'UNAVAILABLE'
       send(
-        { error: code },
+        { error: code, code },
         code === 'LOGIN_REQUIRED'
           ? 401
           : code === 'FORBIDDEN'

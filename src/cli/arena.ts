@@ -12,7 +12,10 @@ import { sha } from '../plan/index.ts'
 process.umask(0o077)
 async function main() {
   const [action, file, ...extra] = process.argv.slice(2)
-  if (!file || extra.length || !['check', 'start'].includes(action)) throw Error()
+  if (!file || !['check', 'start'].includes(action)) throw Error()
+  if (action === 'check' && (extra.length !== 1 || extra[0] !== '--online'))
+    throw Error('ONLINE_FLAG_REQUIRED')
+  if (action === 'start' && extra.length) throw Error()
   const peer = uid('ratten'),
     self = uid('ratten-runner')
   if (process.getuid!() !== self || peer === self) throw Error()
@@ -31,8 +34,13 @@ async function main() {
   lock.exec('BEGIN EXCLUSIVE')
   const ledger = new DatabaseSync(join(home(), 'operations.db'))
   ledger.exec('PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS launched(id TEXT PRIMARY KEY)')
-  const { pool, report, per } = await prepare(cfg, (key) =>
-    ledger.prepare('INSERT INTO launched VALUES(?)').run(sha(key)),
+  if (action === 'check') console.error('ONLINE_LOGIN_CHECK_ONE_REQUEST_PER_SEAT')
+  const { pool, report, per } = await prepare(
+    cfg,
+    (key) => ledger.prepare('INSERT INTO launched VALUES(?)').run(sha(key)),
+    undefined,
+    undefined,
+    action === 'check',
   )
   console.log(JSON.stringify({ mode: 'direct', capacity: pool.info.capacity, perSeatMiB: per, report }))
   if (action === 'check') {
@@ -56,7 +64,12 @@ async function main() {
 }
 main().catch((e) => {
   const errors = [
+    'ONLINE_FLAG_REQUIRED',
     'BAD_CONFIG',
+    'PROBE_FAILED',
+    'PROBE_TIMEOUT',
+    'PROBE_MODEL_MISMATCH',
+    'PREFLIGHT_FAILED',
     'VERSION_MISMATCH',
     'WORKER_FAILED',
     'NO_QUOTA',

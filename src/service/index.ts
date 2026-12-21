@@ -83,15 +83,30 @@ export async function execution(s: Settings) {
   return remote
 }
 
+export async function waitForRunner<T>(probe: () => Promise<T>, signal: AbortSignal, interval = 3000) {
+  let warned = false
+  for (;;) {
+    signal.throwIfAborted()
+    try {
+      return await probe()
+    } catch (e) {
+      if (!(e instanceof Error && 'code' in e && ['ENOENT', 'ECONNREFUSED'].includes(String(e.code))))
+        throw e
+      if (!warned) console.error('WAITING_FOR_RUNNER')
+      warned = true
+      await delay(interval, undefined, { signal })
+    }
+  }
+}
 export async function serve(s: Settings, signal: AbortSignal, fetcher = fetch) {
   const secret = preflight(s)
   const { root, state, owner, limits, cfg } = s
   privateDir(root)
   privateDir(state)
-  const executor = await execution(s)
-  const sessions =
-    executor instanceof Remote ? Math.min(limits.sessions, executor.capacity) : limits.sessions
-  const admission = new HostQueue(root, owner, { ...limits, sessions })
+  const executor = await waitForRunner(() => execution(s), signal)
+  // Persist configured ceilings only. The runner enforces instantaneous
+  // capacity across every App, including after a lower-memory restart.
+  const admission = new HostQueue(root, owner, limits)
   let engine: Engine | undefined, jobs: Jobs | undefined, server: ReturnType<typeof http> | undefined
   try {
     const marker = join(state, 'executor-mode')

@@ -8,7 +8,6 @@ Type=exec
 WorkingDirectory=%h/ratten
 Environment=PATH=/opt/node-v24.24.0/bin:/usr/bin:/bin
 UMask=0077
-NoNewPrivileges=yes
 LimitCORE=0
 ExecStart=/opt/node-v24.24.0/bin/node src/cli/arena.ts start %h/.config/ratten/arena.yaml
 KillMode=mixed

@@ -247,3 +247,60 @@ article p {
     font-size: 12px;
   }
 }
+details {
+  margin: 14px 0;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: #f3f6f3;
+  overflow-wrap: anywhere;
+}
+summary {
+  cursor: pointer;
+  color: var(--green);
+  font-weight: 600;
+}
+.diff {
+  max-height: 26rem;
+  background: #fff;
+  margin-bottom: 4px;
+  tab-size: 4;
+}
+h4 {
+  margin: 12px 0;
+  color: var(--green);
+}
+.finding {
+  padding: 12px;
+  margin: 10px 0;
+  border-left: 3px solid #b5802f;
+  background: #fff7e7;
+  overflow-wrap: anywhere;
+}
+.finding.critical,
+.finding.major {
+  background: #fff1eb;
+  border-color: #c7593b;
+}
+.finding p {
+  white-space: pre-wrap;
+  margin: 4px 0;
+}
+@media (min-width: 1040px) {
+  .comparison {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 22px;
+  }
+  .comparison article {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+  }
+  .comparison article > button {
+    align-self: start;
+    margin-top: auto;
+  }
+  .comparison details {
+    min-width: 0;
+  }
+}

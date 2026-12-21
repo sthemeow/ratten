@@ -27,7 +27,7 @@ export function review(text: string, block: 'major' | 'critical') {
     const blocked =
       verdict === 'reject' ||
       findings.some((f) => f.severity === 'critical' || (block === 'major' && f.severity === 'major'))
-    return { passed: !blocked, issues: findings.length }
+    return { passed: !blocked, issues: findings.length, findings }
   } catch {
     return null
   }

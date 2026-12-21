@@ -31,7 +31,9 @@ function check(raw: unknown) {
             !p ||
             p === '.' ||
             p === '..' ||
-            /^(\.git$|\.env($|\.)|node_modules$|\.ratten$)|[\\\x00-\x1f]/i.test(p),
+            /^(\.git$|\.env($|\.)|node_modules$|\.(ratten|codex|claude|mcp\.json)$)|[\\\x00-\x1f]/i.test(
+              p,
+            ),
         ) ||
       seen.has(f.path)
     )

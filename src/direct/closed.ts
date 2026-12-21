@@ -3,6 +3,9 @@ import type { Files } from './files.ts'
 
 // These are the only post-shutdown diagnostics allowed across the socket.
 export const closeCode = z.enum([
+  'CANCELLED',
+  'PROMPT_LIMIT',
+  'BAD_GRANT',
   'BAD_FILE',
   'BAD_PATH',
   'SIZE',

@@ -1,16 +1,21 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
+import { counters, usage, exitInfo, type Usage } from '../executor/usage.ts'
 import { modelId } from '../executor/evidence.ts'
 import { seatPolicy, type SeatPolicy, type Model } from '../config/index.ts'
 import type { Receipt, Wait } from '../executor/index.ts'
 export const versions = { claude: '2.1.353', codex: '0.179.0' } as const
-export type Raw = { code: number; stdout: string; noQuota?: boolean }
-type Invoke = (input: { check: true } | { args: string[]; prompt: string }) => Promise<Raw>
+export type Raw = { code: number; stdout: string; stderr?: string; noQuota?: boolean }
+type Invoke = (
+  input: { check: true } | { args: string[]; prompt: string; stdoutBytes: number },
+) => Promise<Raw>
 const id = z.uuid()
 export const receipt = z.strictObject({ session: id, request: id })
 export const wait = receipt.extend({
   status: z.enum(['done', 'timed_out']),
   turn: z.literal('own').optional(),
+  usage: usage.optional(),
+  exit: exitInfo.optional(),
   noQuota: z.boolean().optional(),
   outcome: z.enum(['success', 'failure']).optional(),
 })
@@ -30,6 +35,7 @@ export function command(
     return [
       '-p',
       '--verbose',
+      '--safe-mode',
       '--output-format',
       'stream-json',
       '--model',
@@ -47,6 +53,8 @@ export function command(
   return [
     'exec',
     '--json',
+    '--ignore-user-config',
+    '--ignore-rules',
     '--skip-git-repo-check',
     '--model',
     model,
@@ -60,6 +68,31 @@ export function command(
 }
 const quota =
   /billing_error|credit balance is too low|usage limit|rate.limit|out of credits|quota exceeded|insufficient.quota|reached your .*limit|hit your .*limit/i
+// Failure events may still carry billable usage. Do not attribute unrelated or nested turns.
+export function reportedUsage(agent: string, stdout: string, resume?: string) {
+  let session: string | undefined
+  let result: Usage | undefined
+  const claude = agent === 'claude'
+  for (const line of stdout.split('\n')) {
+    let e
+    try {
+      e = JSON.parse(line)
+    } catch {
+      continue
+    }
+    if (!e || e.parent_tool_use_id != null) continue
+    if (claude ? e.type === 'system' && e.subtype === 'init' : e.type === 'thread.started') {
+      if (session) return
+      session = id.safeParse(claude ? e.session_id : e.thread_id).data
+      if (!session || (resume && session !== resume)) return
+    }
+    if (claude ? e.type === 'result' : e.type === 'turn.completed' || e.type === 'turn.failed') {
+      if (result || !session || (claude && e.session_id !== session)) return
+      result = counters(agent, e)
+    }
+  }
+  return result
+}
 export function parseStream(agent: string, raw: Raw, resume?: string) {
   if (raw.noQuota) throw Error('NO_QUOTA')
   for (const line of raw.stdout.split('\n')) {
@@ -151,6 +184,8 @@ export class Direct {
   private request = ''
   private pending?: Promise<boolean>
   private noQuota = false
+  private usage?: Usage
+  private exit?: Wait['exit']
   private native?: string
   private turns = 0
   private models: string[] = []
@@ -180,14 +215,19 @@ export class Direct {
   async send(prompt: string) {
     if (!this.actor || this.pending) throw Error('BAD_SEND')
     this.noQuota = false
+    this.usage = undefined
+    this.exit = undefined
     this.request = randomUUID()
     this.turns++
     this.answer = undefined
     this.pending = this.invoke({
       args: command(this.actor, this.write, this.native, this.policy),
+      stdoutBytes: this.policy.stdoutBytes,
       prompt,
     })
       .then((raw) => {
+        this.exit = exitInfo.parse({ code: raw.code, stderr: raw.stderr ?? '' })
+        this.usage = reportedUsage(this.agent, raw.stdout, this.native)
         const result = parseStream(this.agent, raw, this.native)
         this.native = result.native
         this.models.push(...result.models)
@@ -216,6 +256,8 @@ export class Direct {
       ...r,
       status: 'done',
       turn: 'own',
+      ...(this.exit ? { exit: this.exit } : {}),
+      ...(this.usage ? { usage: this.usage } : {}),
       ...(this.noQuota ? { noQuota: true } : {}),
       outcome: ok ? 'success' : 'failure',
     }

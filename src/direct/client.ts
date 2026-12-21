@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { connect, type Channel } from './ipc.ts'
+import { connect, maxFrame, type Channel } from './ipc.ts'
 import { evidence } from '../executor/evidence.ts'
 import { ConfirmedFailure } from '../executor/index.ts'
 import { closeCode, diagnostic } from './closed.ts'
@@ -46,7 +46,8 @@ export class Remote implements Executor {
   }
   async launch(job: Job): Promise<Launch> {
     const { actor, grant } = job
-    if (!grant || !this.accepts(actor) || grant.plan.execution !== this.profile) throw Error('NO_GRANT')
+    if (!grant || !this.accepts(actor) || grant.plan.execution !== this.profile)
+      throw new ConfirmedFailure('bad_grant')
     let files, wire
     try {
       files = pack(job.cwd, true)
@@ -55,10 +56,18 @@ export class Remote implements Executor {
       throw new ConfirmedFailure(diagnostic(e, 'PREFLIGHT_FAILED').toLowerCase())
     }
     try {
-      const response = await wire.rpc({ op: 'launch', grant, files }, job.signal)
+      const initial = { op: 'launch', grant, files }
+      if (job.signal.aborted) throw new ConfirmedFailure('cancelled')
+      if (Buffer.byteLength(JSON.stringify(initial)) + 1 > maxFrame) throw new ConfirmedFailure('size')
+      // Don't drop the RPC on cancel. Either no seat was started, or we
+      // receive a handle and Engine.session stops it in the usual finally.
+      let response = await wire.rpc(initial)
+      while (z.strictObject({ waiting: z.literal(true) }).safeParse(response).success)
+        response = await wire.rpc({ op: job.signal.aborted ? 'cancel' : 'poll' })
       const refused = z
         .strictObject({
           stopped: z.literal(true),
+          started: z.literal(false),
           epoch: z.literal(grant.epoch),
           run: z.literal(grant.run),
           step: z.literal(grant.step),
