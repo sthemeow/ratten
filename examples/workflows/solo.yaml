@@ -16,7 +16,7 @@ limits: {jobs: 6, parallel: 2, stepMs: 600000, runMs: 2700000}
 # selection: manual
 blockOn: major
 display:
-  name: 单路交叉审核
-  purpose: 一份实现，由另一个模型独立审核。
+  name: Independent review
+  purpose: One model writes the code and another reviews it.
   inputs: [title, objective, acceptance]
   estimateUSD: 0.5

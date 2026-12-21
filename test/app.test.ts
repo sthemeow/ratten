@@ -10,8 +10,10 @@ import { socketPath, listen } from '../src/direct/ipc.ts'
 import { arena } from '../src/direct/pool.ts'
 import { yaml } from '../src/config/index.ts'
 import { readFileSync } from 'node:fs'
-import { execution, healthy, serve } from '../src/service/index.ts'
+import { execution, healthy, preflight, serve } from '../src/service/index.ts'
 import { DatabaseSync } from 'node:sqlite'
+import { canonical, sha } from '../src/plan/index.ts'
+import { git, resolveBase } from '../src/seal/index.ts'
 import { fixture } from './fixture.ts'
 import { settings, credential } from '../src/service/config.ts'
 import { HostQueue } from '../src/service/queue.ts'
@@ -25,7 +27,7 @@ const human: Actor = { type: 'human', sub: randomUUID() },
   agent: Actor = { type: 'agent', sub: randomUUID() },
   other: Actor = { type: 'human', sub: randomUUID() }
 const task = { title: 'Test 42', objective: 'write answer.txt', acceptance: ['42'] }
-const body = { pipeline: 'race', task }
+const body = { pipeline: 'race', repo: 'fixture', task }
 function setup(t: TestContext, auto = false, slots = 1) {
   const { root, source } = fixture(t)
   const dir = join(root, '.config/ratten'),
@@ -45,15 +47,15 @@ function setup(t: TestContext, auto = false, slots = 1) {
     port: 17776,
     secretFile,
     agents: { [agent.sub]: human.sub },
+    repos: { fixture: source },
     pipelines: {
       race: {
-        repo: source,
         config,
         workflow: 'race',
         owners: [human.sub, other.sub],
         agents: [agent.sub],
       },
-      solo: { repo: source, config, workflow: 'solo', owners: [human.sub] },
+      solo: { repos: ['fixture'], config, workflow: 'solo', owners: [human.sub] },
     },
     executor: { mode: 'simulation' },
   }
@@ -318,6 +320,11 @@ test('login, seven HTTP actions, gated website, completion event retry with one 
   const cookie = (r: Response) => r.headers.get('set-cookie')!.split(';')[0]
   const manifest = await (await get('/.well-known/raft-agent-manifest.json')).json()
   assert.equal(manifest.actions.length, 7)
+  assert.ok(
+    manifest.actions
+      .find((a: { name: string }) => a.name === 'preview')
+      .input_schema.required.includes('repo'),
+  )
   assert.equal(manifest.actions.filter((a: { effect: string }) => a.effect === 'read').length, 4)
   assert.equal((await get('/callback?code=human&state=bad')).status, 401)
   assert.equal((await post('/actions/list_pipelines', '', {})).status, 401)
@@ -342,7 +349,10 @@ test('login, seven HTTP actions, gated website, completion event retry with one 
   }
   assert.equal((await action('list_pipelines', {})).pipelines.length, 1)
   assert.equal((await action('describe_pipeline', { pipeline: 'race' })).selection, 'manual')
+  assert.equal((await post('/actions/preview', a, { pipeline: 'race', task })).status, 400)
+  assert.equal((await post('/web/preview', h, { ...body, repo: 'not-allowed' }, true)).status, 403)
   const p = await action('preview', body)
+  assert.equal(p.repo, 'fixture')
   const { run } = await action('run', { preview: p.preview, expected: p.plan_sha256 })
   assert.equal((await action('status', { run })).mode, 'offline_simulation')
   await x.drain()
@@ -413,7 +423,7 @@ for (const host of [undefined, '127.0.0.2'])
       assert.ok(healthy(s))
       assert.ok(!healthy(s, Date.now() + 100000))
       const response = await fetch('http://' + address + ':' + s.cfg.port + '/')
-      assert.match(await response.text(), /使用 Raft 登录/)
+      assert.match(await response.text(), /Sign in with Raft/)
     } finally {
       ac.abort()
       await serving
@@ -529,4 +539,140 @@ test('direct App discovers the same private socket as the arena without system a
   const remote = await execution(s)
   assert.ok('profile' in remote)
   assert.equal(remote.profile, profile)
+})
+
+test('server repository names are required, filtered per pipeline and bound to the preview', (t) => {
+  const x = setup(t)
+  const j = x.app.jobs
+  const path = x.raw.repos.fixture
+  x.cfg.repos.alias = path
+  const list = j.invoke(agent, 'list_pipelines', {})
+  if (!('pipelines' in list) || !list.pipelines) throw Error()
+  assert.deepEqual(
+    list.pipelines.map((p) => p.repos),
+    [['fixture', 'alias']],
+  )
+  assert.ok(!JSON.stringify(list).includes(path))
+  const solo = j.invoke(human, 'describe_pipeline', { pipeline: 'solo' })
+  if (!('repos' in solo)) throw Error()
+  assert.deepEqual(solo.repos, ['fixture'])
+  for (const repo of [path, '../fixture', 'constructor', 'unknown', undefined]) {
+    assert.throws(() => j.invoke(agent, 'preview', { ...body, repo }))
+  }
+  assert.throws(
+    () => j.invoke(human, 'preview', { ...body, pipeline: 'solo', repo: 'alias' }),
+    /FORBIDDEN/,
+  )
+  const stale = x.preview()
+  git(path, ['commit', '--allow-empty', '-qm', 'advance base'])
+  assert.throws(() => x.run(agent, stale), /PLAN_CHANGED/)
+  const p = x.preview()
+  const alias = j.invoke(agent, 'preview', { ...body, repo: 'alias' })
+  if (!('preview' in alias)) throw Error()
+  assert.notEqual(p.expected, alias.plan_sha256)
+  assert.throws(() => j.invoke(agent, 'run', { ...p, repo: 'alias' }))
+  x.cfg.repos.fixture = { path, base: 'main' }
+  assert.throws(() => x.run(agent, p), /INVALID_PREVIEW/)
+  x.cfg.repos.fixture = path
+  x.cfg.pipelines.race.repos = ['alias']
+  assert.throws(() => x.run(agent, p), /INVALID_PREVIEW/)
+  delete x.cfg.pipelines.race.repos
+  x.cfg.repos.fixture = x.root
+  assert.throws(() => x.run(agent, p), /INVALID_PREVIEW/)
+})
+
+test('the selected repository and ref supply detached worktrees across restart', async (t) => {
+  const x = setup(t)
+  const { source } = fixture(t)
+  git(source, ['checkout', '-qb', 'release'])
+  writeFileSync(join(source, 'marker'), 'release')
+  git(source, ['add', 'marker'])
+  git(source, ['commit', '-qm', 'release'])
+  const base = resolveBase(source, 'release')
+  git(source, ['checkout', '-q', 'main'])
+  x.cfg.repos.project = { path: source, base: 'release' }
+  const p = x.app.jobs.invoke(agent, 'preview', { ...body, repo: 'project' })
+  if (!('preview' in p)) throw Error()
+  assert.equal(p.base, base)
+  assert.equal(p.repo, 'project')
+  assert.ok(!JSON.stringify(p).includes(source))
+  await x.restart()
+  const dirs = new Set<string>()
+  const launch = x.executor.launch.bind(x.executor)
+  x.executor.launch = async (job) => {
+    if (job.role === 'write') {
+      dirs.add(job.cwd)
+      assert.equal(resolveBase(job.cwd, 'HEAD'), base)
+      assert.equal(git(job.cwd, ['rev-parse', '--abbrev-ref', 'HEAD']).toString().trim(), 'HEAD')
+      assert.equal(readFileSync(join(job.cwd, 'marker'), 'utf8'), 'release')
+    }
+    return launch(job)
+  }
+  const { run } = x.run(agent, { preview: p.preview, expected: p.plan_sha256 })
+  await x.drain()
+  assert.equal(x.app.engine.status(run).eligible, 2)
+  assert.equal(dirs.size, 2)
+  assert.equal(git(source, ['status', '--porcelain']).length, 0)
+  await x.restart()
+  assert.equal(x.app.jobs.history(human).runs[0].repo, 'project')
+  const report = x.app.jobs.invoke(agent, 'report', { run })
+  if (!('text' in report)) throw Error()
+  assert.equal(report.repo, 'project')
+  delete x.cfg.repos.project
+  assert.throws(() => x.app.jobs.invoke(agent, 'status', { run }), /FORBIDDEN/)
+  assert.deepEqual(x.app.jobs.history(human).runs, [])
+})
+
+test('legacy runs retain their exact binding and owner, never a default repository', async (t) => {
+  const x = setup(t)
+  const { run } = x.run()
+  await x.drain()
+  const db = new DatabaseSync(join(x.root, 'app.db'))
+  const binding = sha(
+    canonical({
+      repo: x.raw.repos.fixture,
+      config: x.config,
+      workflow: 'race',
+      base: 'HEAD',
+      protectedPaths: [],
+    }),
+  )
+  db.prepare('UPDATE previews SET binding=?, body=? WHERE run=?').run(binding, JSON.stringify(task), run)
+  db.close()
+  await x.restart()
+  const j = x.app.jobs
+  assert.equal(j.history(human).runs[0].title, task.title)
+  assert.equal(j.history(human).runs[0].repo, 'fixture')
+  assert.equal(j.history(other).runs.length, 0)
+  assert.equal(j.pick(human, { run, candidate: 1 }).selected, 1)
+  x.cfg.repos.alias = x.raw.repos.fixture
+  assert.equal(j.history(human).runs.length, 0)
+  delete x.cfg.repos.alias
+  x.cfg.pipelines.race.protectedPaths.push('deploy')
+  assert.throws(() => j.export(human, { run }), /FORBIDDEN/)
+})
+
+test('preflight checks every allowed repository and rejects invalid lists', (t) => {
+  const x = setup(t)
+  for (const repos of [[], ['missing'], ['fixture', 'fixture']]) {
+    writeFileSync(
+      x.file,
+      JSON.stringify({ ...x.raw, pipelines: { race: { ...x.raw.pipelines.race, repos } } }),
+    )
+    assert.throws(() => settings(x.file, x.root))
+  }
+  writeFileSync(x.file, readFileSync('examples/service.yaml'))
+  const sample = settings(x.file, x.root)
+  assert.deepEqual(Object.keys(sample.cfg.repos), ['fixture'])
+  writeFileSync(
+    x.file,
+    JSON.stringify({
+      ...x.raw,
+      repos: { fixture: x.raw.repos.fixture, broken: { path: x.raw.repos.fixture, base: 'not-a-ref' } },
+    }),
+  )
+  x.cfg.repos = settings(x.file, x.root).cfg.repos
+  assert.throws(() => preflight(x.s))
+  x.cfg.pipelines.race.repos = ['fixture']
+  assert.doesNotThrow(() => preflight(x.s))
 })

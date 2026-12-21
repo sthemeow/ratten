@@ -19,29 +19,31 @@ npm run demo:app
 
 demo:app 通过本机临时端口、模拟 OAuth、真实 Git 和 SQLite 验证七个动作及网页后端。FakeExecutor 写入内容为 42 的 answer.txt 并返回模拟审核结果。两个候选可以生成同一棵树，各自的证据仍独立。复跑不调用在线模型、生产 Raft 或真实账号。
 
-## 用 App 运行
+## Run a task in the App
 
-人在网页用 Raft 登录，选择工作流，填写标题、目标和逐行验收条件，核对模型、基线和估算后确认。最近任务包括本人发起和本人负责的 agent 任务。完成后，负责人可在网页逐份查看文件清单、分页文本差异、测试套件结果和逐条审核意见。二进制差异只标记变更。被阻断的候选也会计入问题数。确认前可取消并改看另一份，确认后仅能下载选定实现的补丁。试点保持人工选择。自动选定模式按审核问题总数从少到多排序，同分取计划靠前的一份。选定后不可换选。
+Sign in with Raft. Choose a pipeline and a repository, then enter a title, objective and one acceptance criterion per line. Check the repository, base commit, models and estimate before starting a run. The theme menu in the header follows the system by default. Choose Light or Dark to override it in this browser.
 
-agent 通过已注册服务调用下列动作。请求为 JSON 对象。执行需要先预览，再提交完整摘要。
+Recent tasks include runs you started and agent runs you own. Review file lists, paginated text diffs, tests and findings for each candidate. Binary changes show up in the file list. The pilot uses manual selection. Only the owner can confirm a choice and download the selected patch on the website. The choice is final. In automatic mode the eligible candidate with the fewest findings wins, with ties broken by plan order.
 
-| 动作 | 输入 | 结果 |
+Agents send JSON objects to the registered actions. Use a name from the pipeline's `repos` list. The service resolves the path and base locally.
+
+| Action | Input | Result |
 | --- | --- | --- |
-| list_pipelines | {} | 可用工作流和估算 |
-| describe_pipeline | pipeline | 工作流、模型和岗位、调用次数上限 |
-| preview | pipeline、task | preview、plan_sha256、expires 和编译摘要 |
-| run | preview、expected | run、状态和排位。expected 必须等于预览返回的完整 plan_sha256 |
-| status | run | 状态、排位、选定编号和每份候选的结果 |
-| report | run | 状态及固定格式报告 text，含 CLI 上报的用量与费用，不含补丁、审核原文或私有诊断 |
-| cancel | run | 原结局或取消状态。未确认停止会保留席位 |
+| list_pipelines | {} | Permitted pipelines, repository names and estimates |
+| describe_pipeline | pipeline | Allowed repositories, models, roles and limits |
+| preview | pipeline, repo, task | Repository, base commit, preview, plan_sha256, expiration and plan summary |
+| run | preview, expected | Run ID, status and queue position. Pass the full plan_sha256 as expected. |
+| status | run | Status, queue position, selection and candidate results |
+| report | run | Status and report with CLI usage and cost when available. Excludes patches, raw reviews and private diagnostics. |
+| cancel | run | Prior outcome or cancellation status. Unconfirmed stops retain their seats. |
 
-预览请求示例
+Example preview request
 
 ```json
-{"pipeline":"race","task":{"title":"Answer fixture","objective":"Write answer.txt containing 42.","acceptance":["The file contains the correct number."]}}
+{"pipeline":"race","repo":"fixture","task":{"title":"Answer fixture","objective":"Write answer.txt containing 42.","acceptance":["The file contains the correct number."]}}
 ```
 
-预览有效期 15 分钟。只有发起者可启动。同一个预览重复启动返回原任务。新建另一份预览再运行会建立独立任务。变更工作流、模型或基线后，过期的计划需要重新预览。启动后直接使用已冻结的内容。
+Only the caller who created a preview can start it. Unused previews expire after 15 minutes. Retrying the same start returns the original run. Create a new preview to start a separate run or to pick up changes to the workflow, models or base commit.
 
 ## 两写互审
 

@@ -1,9 +1,9 @@
 <!doctype html>
-<html lang="zh-CN">
+<html lang="en">
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width,initial-scale=1" />
-    <title>Ratten · 编码任务</title>
+    <title>Ratten · Coding tasks</title>
     <link rel="stylesheet" href="/app.css" />
     <script type="module" src="/app.js"></script>
   </head>
@@ -14,56 +14,69 @@
           ><svg viewBox="0 0 38 30" width="38" height="30" aria-hidden="true">
             <path fill="#cdf581" d="M11 2h22l-4 7H7zm-5 10h20l-4 7H2zm10 10h18l-4 7H12z" /></svg
           >Ratten</strong
-        ><span id="mode"></span><button id="logout" hidden>退出</button>
+        ><span id="mode"></span
+        ><select id="theme" aria-label="Theme" title="Theme">
+          <option value="system">Auto theme</option>
+          <option value="light">Light theme</option>
+          <option value="dark">Dark theme</option>
+        </select>
+        <button id="logout" hidden>Sign out</button>
       </div>
     </header>
     <main class="wrap">
       <section id="login" hidden>
         <small>RATTEN / WORKSPACE</small>
-        <h1>编码任务</h1>
-        <p>在同一份代码上比较多个方案，检查测试和交叉审核结果，再导出选定的补丁。</p>
-        <a href="/login">使用 Raft 登录 →</a>
+        <h1>Coding tasks</h1>
+        <p>
+          Compare implementations, check test results and reviews, then download the patch you choose.
+        </p>
+        <a href="/login">Sign in with Raft →</a>
       </section>
       <p role="alert" hidden id="error"></p>
       <div id="workspace" hidden>
         <div class="bar">
-          <h1>任务工作台</h1>
-          <button id="create" class="primary">＋ 新建任务</button>
+          <h1>Workspace</h1>
+          <button id="create" class="primary">+ New task</button>
         </div>
         <div class="grid">
           <aside>
-            <h2>最近任务</h2>
+            <h2>Recent tasks</h2>
             <div id="runs"></div>
           </aside>
           <section id="new">
             <small>01 / PIPELINE</small>
-            <h2>选择工作流</h2>
+            <h2>Choose a pipeline</h2>
             <div id="pipelines"></div>
             <form id="task">
               <small>02 / BRIEF</small>
-              <h2>填写任务</h2>
+              <h2>Describe the task</h2>
+              <label>Repository<select required id="repo" name="repo"></select></label>
               <label
-                >标题<input required name="title" maxlength="180" placeholder="例：修复空列表的计数"
+                >Title<input
+                  required
+                  name="title"
+                  maxlength="180"
+                  placeholder="Fix the count for empty lists"
               /></label>
               <label
-                >目标<textarea
+                >Objective<textarea
                   required
                   name="objective"
                   rows="3"
                   maxlength="16000"
-                  placeholder="描述当前行为和期望结果"
+                  placeholder="Describe what happens now and what should change"
                 ></textarea>
               </label>
               <label
-                >验收条件<span>每行一条</span
+                >Acceptance criteria<span>One per line</span
                 ><textarea
                   rows="3"
                   required
                   name="acceptance"
-                  placeholder="例：空列表应返回 0"
+                  placeholder="An empty list returns 0"
                 ></textarea>
               </label>
-              <button class="primary">预览计划 →</button>
+              <button class="primary">Preview plan →</button>
             </form>
             <div id="preview" hidden></div>
           </section>

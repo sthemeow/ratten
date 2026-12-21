@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { Engine } from '../engine/index.ts'
 import { canonical, sha, type Plan } from '../plan/index.ts'
 import type { HostQueue } from '../service/queue.ts'
-import type { Config } from '../service/config.ts'
+import { repositories, target, type Config } from '../service/config.ts'
 import { inputs, type Action } from './manifest.ts'
 
 export type Actor = { type: 'agent' | 'human'; sub: string }
@@ -26,12 +26,11 @@ export type Notify = (agent: string, run: string) => Promise<void>
 const pick = inputs.status.extend({ candidate: z.int().min(1).max(8) })
 const who = (r: Ticket): Actor => ({ type: r.kind, sub: r.sub })
 function description(pipeline: string, plan: Plan) {
-  const { workflow: w, base, matrix, jobs } = plan
+  const { workflow: w, matrix, jobs } = plan
   if (!w.display) throw Error('MISSING_DISPLAY')
   return {
     pipeline,
     ...w.display,
-    base,
     models: matrix,
     selection: w.selection,
     limits: w.limits,
@@ -70,19 +69,38 @@ export class Jobs {
       (a.type === 'agent' && !p.agents.includes(a.sub))
     )
       throw Error('FORBIDDEN')
-    const { repo, config, workflow, base, protectedPaths } = p
+    return { owner, p }
+  }
+  private selected(p: Config['pipelines'][string], repoKey: string) {
+    const t = target(this.cfg, p, repoKey)
+    const { repo, config, workflow, base, protectedPaths } = t
     return {
-      owner,
-      binding: sha(canonical({ repo, config, workflow, base, protectedPaths })),
-      input: (task: unknown) => ({ repo, config, protectedPaths, request: { workflow, base, task } }),
+      binding: sha(canonical({ repoKey, ...t })),
+      input: (task: unknown) => ({
+        repo,
+        repoKey,
+        config,
+        protectedPaths,
+        request: { workflow, base, task },
+      }),
     }
   }
-  private active(r: Ticket) {
+  private activeRepo(r: Ticket): string | undefined {
     try {
-      const p = this.access(who(r), r.pipeline)
-      return p.owner === r.owner && p.binding === r.binding
+      const { owner, p } = this.access(who(r), r.pipeline)
+      if (owner !== r.owner) return
+      const { repo } = JSON.parse(r.body)
+      if (typeof repo === 'string') {
+        return this.selected(p, repo).binding === r.binding ? repo : undefined
+      }
+      // Existing runs predate repository keys. Match the original path and policy exactly.
+      if (!r.run) return
+      const matches = repositories(this.cfg, p).filter(
+        (name) => sha(canonical(target(this.cfg, p, name))) === r.binding,
+      )
+      if (matches.length === 1) return matches[0]
     } catch {
-      return false
+      return
     }
   }
   permitted(a: Actor) {
@@ -97,21 +115,20 @@ export class Jobs {
   }
   private get(a: Actor, id: string) {
     const r = this.db.prepare('SELECT * FROM previews WHERE run=?').get(id) as Ticket | undefined
-    if (
-      !r ||
-      !this.active(r) ||
-      (a.type === 'human' ? r.owner !== a.sub : r.kind !== 'agent' || r.sub !== a.sub)
-    )
+    const repo = r && this.activeRepo(r)
+    if (!r || !repo || (a.type === 'human' ? r.owner !== a.sub : r.kind !== 'agent' || r.sub !== a.sub))
       throw Error('FORBIDDEN')
-    return r
+    return { ...r, repo }
   }
   private describe(a: Actor, key: string) {
-    const input = this.access(a, key).input({
+    const { p } = this.access(a, key)
+    const repos = repositories(this.cfg, p)
+    const input = this.selected(p, repos[0]).input({
       title: 'Preview',
       objective: 'Preview',
       acceptance: ['Preview'],
     })
-    return description(key, this.engine.preview(input).plan)
+    return { ...description(key, this.engine.preview(input).plan), repos: [...repos] }
   }
   private save(r: Ticket, n: number, by: string) {
     const digest = sha(this.engine.patch(r.run, n))
@@ -125,7 +142,7 @@ export class Jobs {
   }
   private settle(r: Ticket) {
     const status = this.engine.status(r.run)
-    if (status.automatic && !this.selection(r.run) && this.active(r))
+    if (status.automatic && !this.selection(r.run) && this.activeRepo(r))
       this.save(r, status.automatic, 'automatic')
     if (status.outcome && !status.unconfirmed_stops && !r.done) {
       this.queue.finish(r.run)
@@ -133,13 +150,14 @@ export class Jobs {
     }
     return status
   }
-  private result(r: Ticket) {
+  private result(r: Ticket & { repo: string }) {
     const state = this.engine.status(r.run)
     const position = state.outcome ? 0 : this.queue.position(r.run)
     return {
       ...state,
       run: r.run,
       pipeline: r.pipeline,
+      repo: r.repo,
       plan_sha256: r.hash,
       position,
       status: position ? 'queued' : state.status,
@@ -154,12 +172,13 @@ export class Jobs {
       case 'describe_pipeline':
         return this.describe(a, inputs[op].parse(body).pipeline)
       case 'preview': {
-        const { pipeline, task } = inputs.preview.parse(body)
-        const { input, owner, binding } = this.access(a, pipeline)
+        const { pipeline, repo, task } = inputs.preview.parse(body)
+        const { p, owner } = this.access(a, pipeline)
+        const { binding, input } = this.selected(p, repo)
         const { plan, plan_sha256 } = this.engine.preview(input(task))
         const preview = randomUUID(),
           expires = Date.now() + 900000
-        const info = description(pipeline, plan)
+        const info = { ...description(pipeline, plan), repo, base: plan.base }
         this.db.prepare('DELETE FROM previews WHERE run IS NULL AND expires<?').run(Date.now())
         this.db
           .prepare(
@@ -172,7 +191,7 @@ export class Jobs {
             owner,
             pipeline,
             binding,
-            JSON.stringify(task),
+            JSON.stringify({ repo, task }),
             plan_sha256,
             expires,
           )
@@ -183,11 +202,14 @@ export class Jobs {
         const r = this.db
           .prepare('SELECT * FROM previews WHERE id=? AND kind=? AND sub=?')
           .get(preview, a.type, a.sub) as Ticket | undefined
-        if (!r || !this.active(r) || r.hash !== expected) throw Error('INVALID_PREVIEW')
+        const repo = r && this.activeRepo(r)
+        if (!r || !repo || r.hash !== expected) throw Error('INVALID_PREVIEW')
         if (!r.run) {
           if (r.expires <= Date.now()) throw Error('PREVIEW_EXPIRED')
           // A retry in the crash window between databases recovers the same engine run.
-          const input = this.access(a, r.pipeline).input(JSON.parse(r.body))
+          const input = this.selected(this.cfg.pipelines[r.pipeline], repo).input(
+            JSON.parse(r.body).task,
+          )
           r.run = this.engine.start({
             ...input,
             key: preview,
@@ -200,7 +222,7 @@ export class Jobs {
             .run(r.run, Number(a.type === 'agent' && !!this.cfg.eventServerSlug), preview)
         }
         if (!r.done) this.queue.enter(r.run)
-        return this.result(r)
+        return this.result({ ...r, repo })
       }
       default: {
         const r = this.get(a, inputs[op].parse(body).run)
@@ -219,15 +241,21 @@ export class Jobs {
       .prepare('SELECT * FROM previews WHERE owner=? AND run IS NOT NULL ORDER BY rowid DESC LIMIT 100')
       .all(a.sub) as Ticket[]
     return {
-      runs: rows
-        .filter((r) => this.active(r))
-        .map((r) => ({
-          run: r.run,
-          pipeline: r.pipeline,
-          title: JSON.parse(r.body).title,
-          done: !!r.done,
-          from: r.kind,
-        })),
+      runs: rows.flatMap((r) => {
+        const repo = this.activeRepo(r)
+        if (!repo) return []
+        const body = JSON.parse(r.body)
+        return [
+          {
+            repo,
+            run: r.run,
+            pipeline: r.pipeline,
+            title: (body.task ?? body).title,
+            done: !!r.done,
+            from: r.kind,
+          },
+        ]
+      }),
     }
   }
   inspect(a: Actor, body: unknown) {
@@ -263,7 +291,7 @@ export class Jobs {
       .all() as Ticket[]
     for (const r of rows) {
       if (this.running.has(r.run)) continue
-      if (!this.active(r)) this.engine.cancel(r.run)
+      if (!this.activeRepo(r)) this.engine.cancel(r.run)
       if (this.settle(r).outcome) continue
       const { capacity } = this.queue.enter(r.run)
       if (!capacity) continue
@@ -288,7 +316,7 @@ export class Jobs {
         const sent = () => {
           this.db.prepare('UPDATE previews SET notify=0 WHERE run=?').run(r.run)
         }
-        if (!this.active(r)) sent()
+        if (!this.activeRepo(r)) sent()
         else
           this.sending = notify(r.sub, r.run)
             .then(sent, () => {

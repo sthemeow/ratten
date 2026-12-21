@@ -11,7 +11,13 @@ import { Vault, removeCopy, resolveBase, type Snapshot } from '../seal/index.ts'
 import { Store, type Lease, type Run, type Result } from '../store/index.ts'
 import { verify } from '../verify/index.ts'
 
-type Input = { repo: string; config: string; request: unknown; protectedPaths?: string[] }
+type Input = {
+  repo: string
+  repoKey?: string
+  config: string
+  request: unknown
+  protectedPaths?: string[]
+}
 type Start = Input & { key: string; principal: string; expected?: string; queued?: boolean }
 type Claim = { lease: Lease; step: Step; run: Run }
 function snapshot(run: Run, lane: string): Snapshot {
@@ -75,6 +81,7 @@ export function preview(input: Input, execution = 'fake') {
     resolveBase(repo, request.base),
     input.protectedPaths,
     execution,
+    input.repoKey,
   )
 }
 
@@ -108,6 +115,7 @@ export class Engine {
       request,
       ...(this.executor.profile ? { execution: this.executor.profile } : {}),
       repo: resolve(input.repo),
+      ...(input.repoKey ? { repoKey: input.repoKey } : {}),
       config: resolve(input.config),
       expected: input.expected ?? null,
       protectedPaths: input.protectedPaths ?? [],

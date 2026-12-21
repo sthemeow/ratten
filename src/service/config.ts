@@ -17,7 +17,11 @@ const origin = z.string().refine((v) => {
 const id = z.uuid()
 const key = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
 const pipeline = z.strictObject({
-  repo: path,
+  repos: z
+    .array(key)
+    .nonempty()
+    .refine((v) => new Set(v).size === v.length)
+    .optional(),
   config: path,
   workflow: key,
   base: z.string().default('HEAD'),
@@ -47,6 +51,7 @@ const config = z.strictObject({
   port: z.int().min(1024).max(65535),
   eventServerSlug: key.optional(),
   agents: z.record(id, id).default({}),
+  repos: z.record(key, z.union([path, z.strictObject({ path, base: z.string().min(1) })])),
   pipelines: z.record(key, pipeline),
   executor: z.union([
     z.strictObject({ mode: z.literal('simulation') }),
@@ -71,10 +76,33 @@ export function settings(file: string, home: string) {
   const list = Object.values(cfg.pipelines)
   if (!list.length || list.some((p) => p.agents.some((a) => !p.owners.includes(cfg.agents[a]))))
     throw Error('BAD_CONFIG')
+  for (const p of list) {
+    const names = repositories(cfg, p)
+    if (!names.length || names.some((name) => !Object.hasOwn(cfg.repos, name))) throw Error('BAD_CONFIG')
+  }
   return { cfg, limits, root, owner, state: join(root, owner) }
 }
 export type Settings = ReturnType<typeof settings>
 export type Config = Settings['cfg']
+type Pipeline = Config['pipelines'][string]
+
+export function repositories(cfg: Config, p: Pipeline) {
+  return p.repos ?? Object.keys(cfg.repos)
+}
+
+export function target(cfg: Config, p: Pipeline, name: string) {
+  if (!Object.hasOwn(cfg.repos, name) || !repositories(cfg, p).includes(name)) throw Error('FORBIDDEN')
+  const entry = cfg.repos[name]
+  const { config, workflow, protectedPaths } = p
+  return {
+    repo: typeof entry === 'string' ? entry : entry.path,
+    base: typeof entry === 'string' ? p.base : entry.base,
+    config,
+    workflow,
+    protectedPaths,
+  }
+}
+
 export function credential({ cfg }: Settings) {
   try {
     const token = readPrivateFile(cfg.secretFile, 8192).replace(/\r?\n$/, '')

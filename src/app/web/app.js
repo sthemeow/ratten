@@ -1,4 +1,22 @@
 const $ = (id) => document.getElementById(id)
+const theme = $('theme')
+const setTheme = (value) => {
+  theme.value = ['light', 'dark'].includes(value) ? value : 'system'
+  document.documentElement.dataset.theme = theme.value
+}
+try {
+  setTheme(localStorage.getItem('ratten.theme'))
+} catch {
+  setTheme('system')
+}
+theme.onchange = () => {
+  setTheme(theme.value)
+  try {
+    localStorage.setItem('ratten.theme', theme.value)
+  } catch {
+    // The current page still works when storage is unavailable.
+  }
+}
 const el = (tag, text) => {
   const node = document.createElement(tag)
   node.textContent = text
@@ -12,7 +30,7 @@ let pipeline,
   busy = false
 const error = (e) => {
   $('error').hidden = !e
-  $('error').textContent = e ? '请求未完成 · ' + e.message : ''
+  $('error').textContent = e ? 'Request failed · ' + e.message : ''
 }
 async function api(op, data = {}) {
   const res = await fetch('/web/' + op, {
@@ -24,7 +42,7 @@ async function api(op, data = {}) {
     $('workspace').hidden = true
     $('logout').hidden = true
     $('login').hidden = false
-    throw Error('请登录 Raft')
+    throw Error('Sign in with Raft')
   }
   if (!res.ok) throw Error((await res.json()).error)
   return op === 'export' ? res.blob() : res.json()
@@ -37,7 +55,7 @@ async function act(fn) {
   try {
     await fn()
   } catch (e) {
-    if (!$('login').hidden && e.message === '请登录 Raft') error()
+    if (!$('login').hidden && e.message === 'Sign in with Raft') error()
     else error(e)
   } finally {
     busy = false
@@ -54,9 +72,16 @@ const modelText = (p) =>
   p.models.map((m) => m.author.model + ' → ' + m.reviewers.map((r) => r.model).join(', ')).join(' · ')
 const estimate = (p) =>
   p.mode === 'simulation'
-    ? '模拟执行 · 不调用模型'
-    : '预计 $' + p.estimateUSD.toFixed(2) + ' · 最多 ' + p.jobs + ' 个 CLI 回合'
+    ? 'Simulation · No model calls'
+    : 'Estimated $' + p.estimateUSD.toFixed(2) + ' · Up to ' + p.jobs + ' CLI calls'
 function select(p) {
+  const field = $('repo')
+  const prior = field.value
+  field.replaceChildren(...p.repos.map((name) => new Option(name, name)))
+  if (p.repos.length > 1) {
+    field.prepend(new Option('Choose a repository', ''))
+    field.value = p.repos.includes(prior) ? prior : ''
+  }
   pipeline = p
   pending = null
   $('task').hidden = false
@@ -71,30 +96,41 @@ async function history() {
   $('runs').replaceChildren(
     ...runs.map((r) => {
       const b = button(r.title, () => show(r.run))
-      b.append(el('p', r.pipeline + ' · ' + (r.done ? '已结束' : '处理中') + ' · ' + r.run.slice(0, 8)))
+      b.append(
+        el(
+          'p',
+          r.repo +
+            ' · ' +
+            r.pipeline +
+            ' · ' +
+            (r.done ? 'Finished' : 'In progress') +
+            ' · ' +
+            r.run.slice(0, 8),
+        ),
+      )
       b.setAttribute('aria-pressed', active === r.run)
       return b
     }),
   )
-  if (!runs.length) $('runs').append(el('p', '暂无任务'))
+  if (!runs.length) $('runs').append(el('p', 'No tasks yet'))
 }
 const outcome = (s) =>
   ({
-    ok: '通过',
-    failed: '未通过',
-    skipped: '跳过',
-    cancelled: '取消',
-    unknown: '未知',
-    eligible: '可选',
-    working: '进行中',
-    manual_review: '需要人工检查',
+    ok: 'Passed',
+    failed: 'Failed',
+    skipped: 'Skipped',
+    cancelled: 'Cancelled',
+    unknown: 'Unknown',
+    eligible: 'Eligible',
+    working: 'In progress',
+    manual_review: 'Manual review needed',
   })[s] ?? s
 function compare(box, run, detail) {
   const { changes, test, reviews, candidate } = detail
   box.append(
     el(
       'p',
-      '测试 · ' +
+      'Tests · ' +
         test.suite +
         ' · ' +
         outcome(test.status) +
@@ -105,7 +141,7 @@ function compare(box, run, detail) {
     const view = el('details', '')
     view.open = changes.text.length < 4000
     view.append(
-      el('summary', '代码改动 · ' + changes.files.length + ' 个文件'),
+      el('summary', 'Changed files · ' + changes.files.length),
       el('p', changes.files.join(' · ')),
     )
     const content = el('pre', changes.text)
@@ -114,7 +150,7 @@ function compare(box, run, detail) {
     view.append(content)
     if (changes.pages > 1) {
       let page = 0
-      const more = button('继续查看', async () => {
+      const more = button('Show more', async () => {
         const next = await api('inspect', { run, candidate, page: page + 1 })
         if (next.changes?.digest !== changes.digest) throw Error('MISMATCH')
         content.append(document.createTextNode(next.changes.text))
@@ -124,12 +160,12 @@ function compare(box, run, detail) {
       view.append(more)
     }
     box.append(view)
-  } else box.append(el('p', '没有可验证的改动'))
+  } else box.append(el('p', 'No verifiable changes'))
   for (const [i, review] of reviews.entries()) {
     box.append(
       el(
         'h4',
-        '审核 ' +
+        'Review ' +
           (i + 1) +
           ' · ' +
           outcome(review.status) +
@@ -140,9 +176,9 @@ function compare(box, run, detail) {
       const note = el('div', '')
       note.className = 'finding ' + f.severity
       note.append(
-        el('b', f.severity + ' · ' + f.path + ' · 第 ' + f.line + ' 行'),
+        el('b', f.severity + ' · ' + f.path + ' · line ' + f.line),
         el('p', f.reason),
-        el('p', '复现方法 · ' + f.reproduce),
+        el('p', 'Steps to reproduce · ' + f.reproduce),
       )
       box.append(note)
     }
@@ -163,13 +199,13 @@ async function show(run) {
   const root = $('result')
   root.hidden = false
   root.replaceChildren(
-    el('small', r.pipeline + ' / ' + r.status),
-    el('h2', r.position ? '队列第 ' + r.position + ' 位' : r.outcome ? '执行报告' : '任务进行中'),
+    el('small', r.repo + ' / ' + r.pipeline + ' / ' + r.status),
+    el('h2', r.position ? 'Queue position ' + r.position : r.outcome ? 'Run report' : 'Run in progress'),
     el('p', run),
   )
   if (!r.outcome)
     root.append(
-      button('取消任务', async () => {
+      button('Cancel task', async () => {
         await api('cancel', { run })
         await show(run)
       }),
@@ -181,16 +217,15 @@ async function show(run) {
     const n = c.candidate,
       box = el('article', '')
     box.append(
-      el('h3', '候选 ' + n + ' · ' + outcome(c.status) + (r.selected === n ? ' · 已选定' : '')),
+      el('h3', 'Candidate ' + n + ' · ' + outcome(c.status) + (r.selected === n ? ' · Selected' : '')),
       el(
         'p',
-        '测试通过 ' +
+        'Tests passed · ' +
           c.tests +
-          ' 项 · 审核通过 ' +
+          ' / Reviews passed · ' +
           c.reviews +
-          ' 项 · 问题 ' +
+          ' / Issues · ' +
           c.issues +
-          ' 个' +
           (c.reason === 'ok' ? '' : ' · ' + c.reason),
       ),
     )
@@ -199,9 +234,11 @@ async function show(run) {
       if (!r.selected)
         box.append(
           button(
-            '选定候选 ' + n,
+            'Choose candidate ' + n,
             async () => {
-              if (confirm('取消可继续比较，确认后无法更换。选定候选 ' + n + '？')) {
+              if (
+                confirm('Choose candidate ' + n + '? This choice is final. Cancel to keep comparing.')
+              ) {
                 await api('pick', { run, candidate: n })
                 await show(run)
               }
@@ -212,7 +249,7 @@ async function show(run) {
       if (r.selected === n)
         box.append(
           button(
-            '导出补丁',
+            'Download patch',
             async () => {
               const blob = await api('export', { run })
               const a = document.createElement('a')
@@ -228,19 +265,19 @@ async function show(run) {
     cards.append(box)
   }
   const logs = el('details', '')
-  logs.append(el('summary', '执行记录与模型用量'), el('pre', r.text))
+  logs.append(el('summary', 'Run log and model usage'), el('pre', r.text))
   root.append(logs)
   await history()
 }
 $('task').onsubmit = (e) => {
   e.preventDefault()
-  const task = Object.fromEntries(new FormData(e.target))
+  const { repo, ...task } = Object.fromEntries(new FormData(e.target))
   task.acceptance = task.acceptance
     .split('\n')
     .map((s) => s.trim())
     .filter(Boolean)
   act(async () => {
-    const p = await api('preview', { pipeline: pipeline.pipeline, task })
+    const p = await api('preview', { pipeline: pipeline.pipeline, repo, task })
     pending = p
     $('task').hidden = true
     const box = $('preview')
@@ -253,17 +290,18 @@ $('task').onsubmit = (e) => {
       el(
         'pre',
         [
+          'Repository  ' + p.repo,
           p.name,
           modelText(p),
           estimate(p),
-          p.selection === 'auto' ? '自动选定' : '人工选定',
+          p.selection === 'auto' ? 'Automatic selection' : 'Manual selection',
           'Base  ' + p.base,
           'Plan  ' + p.plan_sha256,
         ].join('\n'),
       ),
-      el('p', '预览有效期至 ' + new Date(p.expires).toLocaleTimeString()),
+      el('p', 'Preview expires at ' + new Date(p.expires).toLocaleTimeString()),
       button(
-        '确认运行',
+        'Start run',
         async () => {
           if (pending !== p) return
           const r = await api('run', { preview: p.preview, expected: p.plan_sha256 })
@@ -271,7 +309,7 @@ $('task').onsubmit = (e) => {
         },
         true,
       ),
-      button('返回编辑', () => select(pipeline)),
+      button('Back to edit', () => select(pipeline)),
     )
   })
 }
@@ -291,7 +329,7 @@ $('logout').onclick = () =>
   })
 act(async () => {
   const { pipelines } = await api('list_pipelines')
-  $('mode').textContent = pipelines[0].mode === 'simulation' ? '离线模拟' : 'CLI 执行'
+  $('mode').textContent = pipelines[0].mode === 'simulation' ? 'Simulation' : 'Local CLI'
   for (const p of pipelines) {
     const b = button(p.name, () => select(p))
     b.dataset.id = p.pipeline
