@@ -1,6 +1,6 @@
 # Raft App 操作说明
 
-目标为 hpv 上的独立 App。R4 离线测试使用模拟 Raft、临时 Git 仓库和模拟执行器。下列操作用于获准后的联调。普通安装无需外部成员或频道。App 用户为 ratten，执行用户为 ratten-runner。执行端直接调用 CLI。
+目标为 hpv 上的独立 App。离线测试使用模拟 Raft、临时 Git 仓库和模拟执行器。下列操作用于获准后的联调。普通安装无需外部成员或频道。App 和执行端在同一用户下运行，hpv 使用 sthemeow 已登录的 CLI。两份用户服务模板都在该账号下安装，先启动执行端。
 
 ## 注册与网络
 
@@ -12,13 +12,13 @@
 
 ## 配置
 
-以 ratten 用户使用固定版本 Node，在 ~/ratten 安装已审提交。设置 umask 077。将 examples/host.yaml 和 examples/service.yaml 分别复制为 ~/.config/ratten/host.yaml、~/.config/ratten/pilot.yaml。两份文件及 secretFile 都应属于 ratten、权限 0600，路径为绝对路径且没有软链接。secretFile 仅放该 App 的 client secret，可含一个结尾换行。不要把密钥写入仓库、命令行参数或聊天。
+以当前用户使用固定版本 Node，在 ~/ratten 安装已审提交。设置 umask 077。将 examples/host.yaml 和 examples/service.yaml 分别复制为 ~/.config/ratten/host.yaml、~/.config/ratten/pilot.yaml。两份文件及 secretFile 都应属于当前用户、权限 0600，路径为绝对路径且没有软链接。secretFile 仅放该 App 的 client secret，可含一个结尾换行。不要把密钥写入仓库、命令行参数或聊天。
 
 - issuer 填 Raft HTTPS 源站，origin 填 App HTTPS 源站，均不带尾部斜杠。填写实际 server UUID、clientId、端口、模型和仓库配置。每个实例独立注册、独占端口。
 - 可选的 host 填在实例配置 pilot.yaml 顶层，与 port 同级，只接受具体 IPv4 地址，拒绝 0.0.0.0。若 London Caddy 经 Cathorn 内网转发到 hpv，可在 hpv 填 `host: 10.13.21.5`，按示例端口将 Caddy 的上游设为 `10.13.21.5:9060`。origin 和注册回调继续使用浏览器访问的 HTTPS 域名。上游为 HTTP，跨机时应使用加密内网并限制该端口仅允许反向代理访问。改配置后重启服务。启动时若绑定失败，检查这个地址是否已分配给本机网卡。
 - agents 按 Raft 的 agent UUID 绑定唯一人类 UUID。每个 pipeline 另有 owners 和 agents 名单。该 agent 的负责人必须属于该 pipeline 的 owners。人自己提交时负责人就是本人。agent 只能查询、取消自己的任务，无法选定或导出。只有当初绑定的负责人能在网页操作，其他获准用户知道编号也无法读取。管理员更换负责人后重启生效，旧预览失效，旧任务不会移交，未完成的失权任务在调度时取消。
 - 每条 pipeline 固定 repo、base、config 和 workflow，可追加 protectedPaths。配置目录内 workflows/<workflow>.yaml 用 display 声明名称、用途、输入及人工估算美元费用，lanes 指向 models.yaml 的模型。示例金额是演示值，调用上限按最坏重试次数计算，无法保证实际账单。模板和单文件验收脚本必须受信。仅使用小型无密钥试点仓。
-- simulation 用于流程演示，真实模式 direct 见 [执行端](arena.md)。首次启动在 ~/.local/state/ratten 下按 issuer、服务器、clientId 的组合摘要创建目录。执行模式不可在原状态目录上直接切换。若要切换，先排空任务、核对停止和通知，停服务、备份并移走该实例的状态目录，保留共享队列。新模式从空状态开始。不要同时混跑会话容量不同的实例。
+- simulation 用于流程演示，真实模式 direct 的 socket 只填文件名，默认 arena.sock，位于 ~/.local/state/ratten/ipc，详见 [执行端](arena.md)。首次启动在 ~/.local/state/ratten 下按 issuer、服务器、clientId 的组合摘要创建目录。执行模式不可在原状态目录上直接切换。若要切换，先排空任务、核对停止和通知，停服务、备份并移走该实例的状态目录，保留共享队列。新模式从空状态开始。不要同时混跑会话容量不同的实例。
 - host.yaml 为同一用户的全部实例定义 runs 和 sessions。试点设为 1 单 2 席，执行侧 capacity 和两种 CLI 均有余量时才可并行。独占锁限制同一 App 一个进程，SQLite 记录主机队列和排位，取消可作用于排队任务。每个运行分到固定份额，可能有空闲。只有执行获准才开始计算任务限时。若停止未确认，保留名额并先核实现场。
 
 ## 完成通知
@@ -33,7 +33,7 @@ App 仅对开启通知后由 agent 启动且确认停止的任务发送事件。
 cd ~/ratten
 umask 077
 export PATH=/opt/node-v24.24.0/bin:/usr/bin:/bin
-npm ci --ignore-scripts --no-audit --no-fund
+test -d node_modules || npm ci --ignore-scripts --no-audit --no-fund
 node src/cli/service.ts check "$HOME/.config/ratten/pilot.yaml"
 install -d -m 700 ~/.config/systemd/user
 install -m 600 ops/ratten@.service ~/.config/systemd/user/

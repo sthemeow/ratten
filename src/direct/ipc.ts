@@ -1,27 +1,33 @@
-import { spawn, execFileSync } from 'node:child_process'
+import { join } from 'node:path'
 import { createConnection, createServer, type Socket } from 'node:net'
 import { once } from 'node:events'
-import { chmodSync } from 'node:fs'
+import { chmodSync, mkdirSync, realpathSync, lstatSync } from 'node:fs'
 import { z } from 'zod'
 export const maxFrame = 26 * 1024 * 1024
-export function uid(name: 'ratten' | 'ratten-runner') {
-  const id = Number(execFileSync('/usr/bin/id', ['-u', name], { env: {}, timeout: 3000 }).toString())
-  if (!Number.isSafeInteger(id) || id <= 0) throw Error('BAD_UID')
-  return id
+export const socketName = z
+  .string()
+  .regex(/^[a-zA-Z0-9_-]{1,32}\.sock$/)
+  .default('arena.sock')
+
+// App and arena run under the same login. Only that login can reach the socket.
+export function socketPath(root: string, name: string) {
+  const dir = join(root, 'ipc')
+  const path = join(dir, socketName.parse(name))
+  if (Buffer.byteLength(path) > 107) throw Error('SOCKET_PATH_TOO_LONG')
+  for (const current of [root, dir]) {
+    mkdirSync(current, { recursive: true, mode: 0o700 })
+    const st = lstatSync(current)
+    if (
+      !st.isDirectory() ||
+      realpathSync(current) !== current ||
+      st.uid !== process.getuid!() ||
+      (st.mode & 0o7777) !== 0o700
+    )
+      throw Error('PRIVATE_STATE_REQUIRED')
+  }
+  return path
 }
-// Pass a duplicate of this *connected socket* to a fixed helper. Neither
-// ownership of the directory nor a UID in an application frame is sufficient.
-async function authenticate(socket: Socket, expected: number) {
-  const code =
-    'import socket,struct,sys;s=socket.socket(fileno=3);p,u,g=struct.unpack("3i",s.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12));sys.exit(0 if p>0 and u==int(sys.argv[1]) else 1)'
-  const proc = spawn('/usr/bin/python3', ['-I', '-S', '-c', code, String(expected)], {
-    env: {},
-    stdio: ['ignore', 'ignore', 'ignore', socket],
-    timeout: 3000,
-    killSignal: 'SIGKILL',
-  })
-  if ((await once(proc, 'close'))[0] !== 0 || socket.destroyed) throw Error('PEER_UID')
-}
+
 export class Channel {
   private socket: Socket
   private source: AsyncIterator<Buffer>
@@ -73,12 +79,11 @@ function guard(s: Socket) {
   s.on('error', () => {})
   s.setTimeout(90000, () => s.destroy())
 }
-export async function connect(path: string, peer: number) {
+export async function connect(path: string) {
   const s = createConnection(path)
   guard(s)
   try {
     await once(s, 'connect')
-    await authenticate(s, peer)
     return new Channel(s)
   } catch (e) {
     s.destroy()
@@ -87,7 +92,6 @@ export async function connect(path: string, peer: number) {
 }
 export async function listen(
   path: string,
-  peer: number,
   serve: (channel: Channel, signal: AbortSignal) => Promise<void>,
 ) {
   const server = createServer(async (s) => {
@@ -95,7 +99,6 @@ export async function listen(
     const ac = new AbortController()
     s.once('close', () => ac.abort())
     try {
-      await authenticate(s, peer)
       await serve(new Channel(s), ac.signal)
       s.end()
     } catch {
@@ -105,6 +108,6 @@ export async function listen(
   server.maxConnections = 32
   server.listen(path)
   await once(server, 'listening')
-  chmodSync(path, 0o660)
+  chmodSync(path, 0o600)
   return server
 }

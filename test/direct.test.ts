@@ -2,7 +2,7 @@ import test, { type TestContext } from 'node:test'
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
-import { mkdirSync, writeFileSync, readFileSync, chmodSync, symlinkSync, cpSync } from 'node:fs'
+import { statSync, writeFileSync, readFileSync, chmodSync, symlinkSync, cpSync } from 'node:fs'
 import { fixture } from './fixture.ts'
 import { Engine } from '../src/engine/index.ts'
 import { FakeExecutor } from '../src/executor/fake.ts'
@@ -10,11 +10,10 @@ import { yaml } from '../src/config/index.ts'
 import { Direct, command, parseStream } from '../src/direct/cli.ts'
 import { Remote } from '../src/direct/client.ts'
 import { serveLane } from '../src/direct/protocol.ts'
-import { connect, listen } from '../src/direct/ipc.ts'
-import { pack, restore } from '../src/direct/files.ts'
-import { args, loginFile } from '../src/direct/sandbox.ts'
+import { connect, listen, socketPath } from '../src/direct/ipc.ts'
 import { prepare } from '../src/direct/pool.ts'
 
+const sourceDir = '/unused'
 const alpha = { agent: 'claude', family: 'claude', model: 'alpha', effort: 'high' as const }
 const beta = { agent: 'codex', family: 'openai', model: 'beta', effort: 'high' as const }
 const cfg = {
@@ -24,16 +23,19 @@ const cfg = {
     { name: 'first', agent: 'claude' },
     { name: 'second', agent: 'codex' },
   ],
-  address: 'unix:///srv/ratten/ipc/a.sock',
+  socket: 'a.sock',
   reserveMiB: 2048,
   extraPerSeatMiB: 1024,
 }
-const uid = process.getuid!()
 
-function transcript(agent: string, change?: (key: string, r: Record<string, unknown>) => void) {
+function transcript(
+  agent: string,
+  change?: (key: string, r: Record<string, unknown>) => void,
+  version = '',
+) {
   const native = randomUUID()
   const cli = new Direct(async (cmd) => {
-    if ('check' in cmd) return { code: 0, stdout: '' }
+    if ('check' in cmd) return { code: 0, stdout: version }
     const r = { entries: [{}, { text: '{"verdict":"pass","findings":[]}' }] }
     change?.('agent read', r)
     return stream(agent, native, r.entries.at(-1)?.text ?? '')
@@ -91,64 +93,39 @@ test('direct structured output, native resume IDs, errors and reroute', async ()
     }
   }
 })
-test('Unix IPC requires both peer UIDs, rejects unknown operations before launch', async (t) => {
-  const { root } = fixture(t),
-    path = join(root, 'ipc')
+test('private socket rejects shared or redirected directories and escaping names', async (t) => {
+  const { root } = fixture(t)
+  const state = join(root, 'state')
+  const path = socketPath(state, 'a.sock')
+  const ipc = join(state, 'ipc')
+  assert.equal(statSync(ipc).mode & 0o777, 0o700)
+  assert.throws(() => socketPath(state, '../x.sock'))
+  chmodSync(ipc, 0o755)
+  assert.throws(() => socketPath(state, 'a.sock'), /PRIVATE_STATE_REQUIRED/)
+  chmodSync(ipc, 0o700)
+  symlinkSync(state, join(root, 'redirect'))
+  assert.throws(() => socketPath(join(root, 'redirect'), 'a.sock'), /PRIVATE_STATE_REQUIRED/)
   let received = 0
-  const server = await listen(path, uid, async (c) => {
+  const server = await listen(path, async (c) => {
     await c.receive()
     received++
     await c.send({ ok: true, value: 'hello' })
   })
-  await assert.rejects(connect(path, uid + 1), /PEER_UID/)
-  const good = await connect(path, uid)
+  assert.equal(statSync(path).mode & 0o777, 0o600)
+  const good = await connect(path)
   assert.equal(await good.rpc({ op: 'hello' }), 'hello')
   good.close()
   assert.equal(received, 1)
   server.close()
-  const wrong = await listen(path + 'x', uid + 1, async () => {
-    received++
-  })
-  const bad = await connect(path + 'x', uid)
-  await assert.rejects(bad.rpc({ op: 'hello' }))
-  bad.close()
-  wrong.close()
-  assert.equal(received, 1)
-})
-test('seat may not inherit auth or host filesystem and file transfer refuses escapes', (t) => {
-  const { root } = fixture(t),
-    slot = { name: 'a', agent: 'codex' as const }
-  assert.throws(() => loginFile(root, slot))
-  const dir = join(root, 'seats/a/.codex')
-  mkdirSync(dir, { recursive: true })
-  const file = join(dir, 'auth.json')
-  writeFileSync(file, 'fixture', { mode: 0o600 })
-  assert.equal(loginFile(root, slot), file)
-  chmodSync(file, 0o644)
-  assert.throws(() => loginFile(root, slot))
-  const setup = args(slot, file, '/example', false, '/private')
-  for (const flag of ['--unshare-pid', '--die-with-parent', '--clearenv'])
-    assert.ok(setup.includes(flag))
-  assert.equal(setup[setup.indexOf('/example') - 1], '--ro-bind')
-  assert.ok(!setup.includes('/srv/ratten/ipc'))
-  for (const path of [
-    'src/.Claude/config',
-    '.codex/config.toml',
-    'lib/.mcp.json',
-    '../x',
-    'a/../../x',
-    '/x',
-    '.git/hook',
-    '.env',
-    'foo\\x',
-  ])
-    assert.throws(() => restore(dir, [{ path, executable: false, data: '' }]))
-  symlinkSync(file, join(dir, 'x'))
-  assert.throws(() => pack(dir))
 })
 async function pair(
   t: TestContext,
-  customize?: (seat: import('../src/direct/sandbox.ts').Sandbox, write: boolean, agent: string) => void,
+  customize?: (
+    seat: import('../src/direct/protocol.ts').Seat,
+    write: boolean,
+    agent: string,
+    cwd?: string,
+  ) => void,
 ) {
   const { root, source } = fixture(t),
     path = join(root, 'ipc'),
@@ -163,35 +140,33 @@ async function pair(
   const { pool } = await prepare(
     cfg,
     reserve,
-    (slot, write, files) => {
+    (slot, write, cwd) => {
       const { cli } = transcript(slot.agent)
-      const seat: import('../src/direct/sandbox.ts').Sandbox = {
+      const seat: import('../src/direct/protocol.ts').Seat = {
         cli,
 
-        memory: () => 250,
-        close: async (collect) => ({
-          evidence: {
-            session: seat.cli.identity().session,
-            native: randomUUID(),
-            source: slot.agent === 'claude' ? 'message.model' : 'turn_context.model',
-            actual: slot.agent === 'claude' ? 'alpha' : 'beta',
-            changed: false,
-            observations: 1,
-          },
-          files:
-            collect && write
-              ? [...(files as []), { path: 'answer.txt', data: 'NDIK', executable: false }]
-              : [],
-        }),
+        close: async () => {
+          if (write && cwd && seat.cli.identity().turns) writeFileSync(join(cwd, 'answer.txt'), '42\n')
+          return {
+            evidence: {
+              session: seat.cli.identity().session,
+              native: randomUUID(),
+              source: slot.agent === 'claude' ? 'message.model' : 'turn_context.model',
+              actual: slot.agent === 'claude' ? 'alpha' : 'beta',
+              changed: false,
+              observations: 1,
+            },
+          }
+        },
       }
-      customize?.(seat, write, slot.agent)
+      customize?.(seat, write, slot.agent, cwd)
       return seat
     },
     () => 4096,
   )
-  assert.equal(pool.info.capacity, 1)
+  assert.equal(pool.info.capacity, 2)
   const errors: unknown[] = []
-  const server = await listen(path, uid, async (c, s) => {
+  const server = await listen(path, async (c, s) => {
     try {
       await serveLane(pool, c, s)
     } catch (e) {
@@ -202,13 +177,19 @@ async function pair(
   t.after(() => {
     server.close()
   })
-  const remote = await Remote.open(path, uid)
-  const engine = new Engine(join(root, 'engine'), remote)
+  const remote = await Remote.open(path)
+  const engine = new Engine(join(root, 'engine'), remote, join(root, 'work'))
   t.after(() => engine.close())
   return { root, path, engine, source, config, pool, ops, errors }
 }
 test('real socket and full pilot lifecycle: quiescent snapshot, evidence gate, CLI model records and export', async (t) => {
-  const { path, engine, source, config, ops, errors } = await pair(t)
+  let calls = 0
+  const { root, path, engine, source, config, ops, errors } = await pair(t, (seat, _, agent) => {
+    // The first two seats only preflight. Jobs see the new CLI after an auto-update.
+    const banner =
+      ++calls <= 2 ? '1.0.0' : agent === 'claude' ? '8.9.0 (Claude Code)' : 'codex-cli 7.5.1-beta.2'
+    seat.cli = transcript(agent, undefined, banner).cli
+  })
   const rid = engine.start({
     key: randomUUID(),
     principal: 'pilot',
@@ -219,11 +200,32 @@ test('real socket and full pilot lifecycle: quiescent snapshot, evidence gate, C
   await engine.run(rid)
   assert.deepEqual(errors, [])
   assert.equal(ops.size, 4)
+  for (const lane of ['X', 'Y']) {
+    const work = join(root, 'work', rid, 'writer-' + lane)
+    assert.ok(statSync(join(work, '.git')).isFile())
+    assert.equal(readFileSync(join(work, 'answer.txt'), 'utf8'), '42\n')
+  }
   assert.equal(engine.status(rid).eligible, 2)
+  const report = engine.report(rid)
+  assert.match(report, /cli=claude version=8\.9\.0 /)
+  assert.match(report, /cli=codex version=7\.5\.1-beta\.2 /)
+  const db = new DatabaseSync(join(root, 'engine/ratten.db'), { readOnly: true })
+  const launches = db
+    .prepare(
+      "SELECT json_extract(payload,'$.cliVersion') AS version FROM receipt WHERE operation='launch'",
+    )
+    .all()
+  db.close()
+  assert.deepEqual(launches.map((l) => l.version).sort(), [
+    '7.5.1-beta.2',
+    '7.5.1-beta.2',
+    '8.9.0',
+    '8.9.0',
+  ])
   assert.match(engine.report(rid), /actual=alpha source=message.model/)
   assert.match(engine.report(rid), /actual=beta source=turn_context.model/)
   assert.match(engine.patch(rid, 1).toString(), /answer.txt/)
-  const evil = await connect(path, uid)
+  const evil = await connect(path)
   await assert.rejects(evil.rpc({ op: 'shell', args: ['untrusted'] }))
   evil.close()
   assert.equal(ops.size, 4)
@@ -246,7 +248,7 @@ test('stop timeout keeps stop_pending without releasing evidence', async (t) => 
   assert.equal((await e.run(id)).status, 'stop_pending')
   assert.equal(e.status(id).eligible, 0)
 })
-test('measured peak reserves headroom and pending launch waits for both seat release and memory', async () => {
+test('configured seat allowance reserves headroom and pending launch waits for both seat release and memory', async () => {
   let mem = 5000
   const { pool, per } = await prepare(
     cfg,
@@ -254,37 +256,36 @@ test('measured peak reserves headroom and pending launch waits for both seat rel
     (slot) => ({
       cli: transcript(slot.agent).cli,
 
-      memory: () => (slot.agent === 'codex' ? 390 : 200),
-      close: async () => ({ files: [] }),
+      close: async () => ({}),
     }),
     () => mem,
   )
-  assert.equal(per, 1414)
+  assert.equal(per, 1024)
   assert.equal(pool.info.capacity, 2)
   const ac = new AbortController()
-  const first = await pool.open(alpha, true, [], ac.signal)
+  const first = await pool.open(alpha, true, sourceDir, ac.signal)
   mem = 2500
   let acquired = false
-  const second = pool.open(alpha, true, [], ac.signal).then((s) => {
+  const second = pool.open(alpha, true, sourceDir, ac.signal).then((s) => {
     acquired = true
     return s
   })
-  await first.close(false)
+  await first.close()
   await new Promise((r) => setTimeout(r, 550))
   assert.equal(acquired, false)
   mem = 5000
-  await (await second).close(false)
+  await (await second).close()
   assert.equal(acquired, true)
 })
 test('same-role changes to the frozen grant and duplicate dispatches are refused before a new launch', async (t) => {
   const { engine, path, source, config, ops } = await pair(t)
   const request = yaml(readFileSync('examples/request.yaml', 'utf8'))
   const { plan, plan_sha256 } = engine.preview({ repo: source, config, request })
-  const grant = { plan, hash: plan_sha256, run: randomUUID(), step: 'X.write', epoch: 1, patch: null }
+  const grant = { plan, hash: plan_sha256, run: randomUUID(), step: 'X.write', epoch: 1 }
   const call = async (data: unknown) => {
-    const wire = await connect(path, uid)
+    const wire = await connect(path)
     try {
-      return await wire.rpc({ op: 'launch', files: [], grant: data })
+      return await wire.rpc({ op: 'launch', cwd: source, grant: data })
     } finally {
       wire.close()
     }
@@ -311,14 +312,10 @@ test('confirmed rejection releases both queue and seat, keeps diagnostics and pe
   const { engine, source, config, errors } = await pair(t, (seat, write) => {
     if (!write) return
     const mode = fault
-    if (mode === 'NO_QUOTA' || mode === 'LOGIN_REQUIRED') {
+    if (mode === 'PREFLIGHT_FAILED')
       seat.cli.check = async () => {
-        if (mode === 'LOGIN_REQUIRED') throw Error('LOGIN_REQUIRED')
-        return { session: 100, week: null }
+        throw Error('missing executable')
       }
-      seat.close = async () => ({ error: 'WORKER_FAILED' })
-    }
-    if (mode === 'BAD_FILE' || mode === 'BAD_PATH') seat.close = async () => ({ error: mode })
     if (mode === 'LAUNCH_FAILED')
       seat.cli.launch = async () => {
         throw Error('ignored')
@@ -332,14 +329,7 @@ test('confirmed rejection releases both queue and seat, keeps diagnostics and pe
     ...(yaml(readFileSync('examples/request.yaml', 'utf8')) as object),
     workflow: 'solo',
   }
-  for (const mode of [
-    'BAD_FILE',
-    'BAD_PATH',
-    'NO_QUOTA',
-    'LOGIN_REQUIRED',
-    'LAUNCH_FAILED',
-    'FINAL_MISSING',
-  ]) {
+  for (const mode of ['PREFLIGHT_FAILED', 'LAUNCH_FAILED', 'FINAL_MISSING']) {
     fault = mode
     const id = engine.start({ key: mode, principal: 'pilot', repo: source, config, request })
     const result = await engine.run(id)
@@ -369,7 +359,7 @@ test('unconfirmed stop never frees capacity on the arena or the controller', asy
   assert.equal(result.status, 'stop_pending')
   assert.equal(result.unconfirmed_stops, 1)
   const ac = new AbortController()
-  const other = pool.open(alpha, true, [], ac.signal)
+  const other = pool.open(alpha, true, sourceDir, ac.signal)
   setTimeout(() => ac.abort(), 50)
   await assert.rejects(other, /abort/i)
 })
@@ -378,8 +368,8 @@ test('a missing, unrelated, changed or mismatched model excludes the lane withou
   let fault = ''
   const { engine, config, source } = await pair(t, (seat, write, agent) => {
     const close = seat.close
-    seat.close = async (collect) => {
-      const result = await close(collect)
+    seat.close = async () => {
+      const result = await close()
       if (!result.error && result.evidence && !write && agent === 'codex') {
         if (fault === 'unbound') result.evidence.session = randomUUID()
         if (fault === 'mismatch') result.evidence.actual = 'other'
@@ -456,8 +446,8 @@ test('bad writer model and exhausted CLI quota stop before tests and review, rel
       )
     else {
       const close = seat.close
-      seat.close = async (collect) => {
-        const r = await close(collect)
+      seat.close = async () => {
+        const r = await close()
         if (!r.error && r.evidence) r.evidence.actual = 'incorrect'
         return r
       }
@@ -499,7 +489,7 @@ test('repair commands resume the exact native session and reject a different com
 test('cancelling before a seat is available gets a positive idle ack and the next run proceeds', async (t) => {
   const { engine, source, config, pool, ops, errors } = await pair(t)
   const ac = new AbortController()
-  const occupied = await pool.open(alpha, true, [], ac.signal)
+  const occupied = await pool.open(alpha, true, sourceDir, ac.signal)
   const input = {
     principal: 'pilot',
     repo: source,
@@ -515,7 +505,7 @@ test('cancelling before a seat is available gets a positive idle ack and the nex
   await tick
   assert.equal(engine.status(id).status, 'cancelled')
   assert.equal(engine.status(id).unconfirmed_stops, 0)
-  await occupied.close(false)
+  await occupied.close()
   const next = engine.start({ ...input, key: 'next' })
   assert.equal((await engine.run(next)).eligible, 1)
   assert.deepEqual(errors, [])
@@ -523,20 +513,11 @@ test('cancelling before a seat is available gets a positive idle ack and the nex
 test('a 100 KB diff is passed separately from the prompt, refusal before launch leaves no reservation', async (t) => {
   let prompt = '',
     diff = ''
-  const { engine, config, source, pool, errors } = await pair(t, (seat, write) => {
-    if (write) {
-      const close = seat.close
-      seat.close = async (c) => {
-        const r = await close(c)
-        if (c && r.files)
-          r.files.push({
-            path: 'doc.md',
-            data: Buffer.from('note\n'.repeat(20000)).toString('base64'),
-            executable: false,
-          })
-        return r
-      }
-    } else {
+  const { engine, config, source, errors } = await pair(t, (seat, write, _, cwd) => {
+    if (write && cwd) {
+      writeFileSync(join(cwd, 'doc.md'), 'note\n'.repeat(20000))
+    } else if (cwd) {
+      diff = readFileSync(join(cwd, '.ratten/review.patch'), 'utf8')
       const send = seat.cli.send.bind(seat.cli)
       seat.cli.send = async (msg) => {
         prompt = msg
@@ -544,11 +525,6 @@ test('a 100 KB diff is passed separately from the prompt, refusal before launch 
       }
     }
   })
-  const open = pool.open
-  pool.open = (...args) => {
-    if (args[4]) diff = args[4].toString()
-    return open(...args)
-  }
   const input = {
     principal: 'pilot',
     repo: source,
@@ -558,7 +534,7 @@ test('a 100 KB diff is passed separately from the prompt, refusal before launch 
   const id = engine.start({ ...input, key: 'large' })
   assert.equal((await engine.run(id)).eligible, 1)
   assert.ok(diff.length > 100000 && prompt.length < 2000)
-  assert.equal(JSON.parse(prompt).patch, '/work/.ratten/review.patch')
+  assert.equal(JSON.parse(prompt).patch, '.ratten/review.patch')
   writeFileSync(join(config, 'templates/write.md'), 'a'.repeat(120000))
   const fail = await engine.run(engine.start({ ...input, key: 'limit' }))
   assert.equal(fail.unconfirmed_stops, 0)
@@ -567,7 +543,7 @@ test('a 100 KB diff is passed separately from the prompt, refusal before launch 
 })
 
 import { DatabaseSync } from 'node:sqlite'
-import { execFileSync } from 'node:child_process'
+import { redact } from '../src/executor/usage.ts'
 import { reportedUsage } from '../src/direct/cli.ts'
 import { stderr } from '../src/executor/usage.ts'
 test('pilot defaults isolate CLI settings, freeze output limits and reject repository customizations', async (t) => {
@@ -576,11 +552,17 @@ test('pilot defaults isolate CLI settings, freeze output limits and reject repos
   const before = engine.preview(req)
   assert.equal(before.plan.workflow.limits.runMs, 2700000)
   assert.equal(before.plan.workflow.limits.stepMs, 600000)
-  assert.equal(before.plan.workflow.tools.codexSandbox, 'outer')
   assert.equal(before.plan.workflow.selection, 'manual')
   for (const write of [true, false]) {
-    assert.ok(command(alpha, write).includes('--safe-mode'))
-    for (const flag of ['--ignore-rules', '--ignore-user-config', 'danger-full-access'])
+    const args = command(alpha, write)
+    assert.ok(args.includes('--safe-mode'))
+    assert.equal(args[args.indexOf('--permission-mode') + 1], write ? 'acceptEdits' : 'plan')
+    if (!write) assert.equal(args[args.indexOf('--tools') + 1], 'Read,Glob,Grep')
+    for (const flag of [
+      '--ignore-rules',
+      '--ignore-user-config',
+      write ? 'workspace-write' : 'read-only',
+    ])
       assert.ok(command(beta, write).includes(flag))
   }
   const path = join(config, 'workflows/race.yaml'),
@@ -601,15 +583,9 @@ test('numeric turn usage is bound to the native invocation and stderr stays priv
   const native = randomUUID()
   const before = stream('claude', native, 'hello').stdout
   assert.equal(reportedUsage('claude', before, randomUUID()), undefined)
-  const diagnostic = execFileSync('/usr/bin/python3', [
-    '-I',
-    '-S',
-    '-B',
-    '-c',
-    "import runpy;print(runpy.run_path('src/direct/worker.py')['redact'](b'401 '+b'X'*18000+b' 403 unknown option --abc Authorization: Bearer secret'))",
-  ])
-    .toString()
-    .trim()
+  const diagnostic = redact(
+    '401 ' + 'X'.repeat(18000) + ' 403 unknown option --abc Authorization: Bearer secret',
+  )
   assert.equal(stderr.parse(diagnostic), '403 unknown option [redacted]')
   assert.throws(() => stderr.parse('raw error'))
   let bad = false
@@ -672,45 +648,7 @@ test('numeric turn usage is bound to the native invocation and stderr stays priv
   db.close()
 })
 
-import { subscription, prepareHistory } from '../src/direct/sandbox.ts'
-import { renameSync, rmSync } from 'node:fs'
 import { probeLogin } from '../src/direct/pool.ts'
-test('each seat alone owns a writable login directory and transient session mounts', (t) => {
-  const { root } = fixture(t)
-  for (const agent of ['claude', 'codex'] as const) {
-    const slot = { name: agent, agent }
-    const conf = '.' + agent
-    const dir = join(root, 'seats', agent, conf)
-    const path = join(dir, agent === 'claude' ? '.credentials.json' : 'auth.json')
-    const history = join(root, 'empty-' + agent)
-    mkdirSync(dir, { recursive: true, mode: 0o700 })
-    writeFileSync(path, '{}', { mode: 0o600 })
-    assert.throws(() => subscription(root, slot), /LOGIN_REQUIRED/)
-    writeFileSync(
-      path,
-      JSON.stringify(
-        agent === 'claude'
-          ? { claudeAiOauth: { accessToken: 'fixture' } }
-          : { tokens: { access_token: 'fixture' } },
-      ),
-    )
-    const login = subscription(root, slot)
-    prepareHistory(slot, login, history)
-    const options = args(slot, login, '/sample', false, history)
-    assert.equal(options[options.indexOf(dir) - 1], '--bind')
-    assert.ok(!options.includes(path))
-    const log = agent === 'codex' ? 'sessions' : 'projects'
-    const index = options.indexOf(join(history, conf, log))
-    assert.ok(index > options.indexOf(dir))
-    assert.equal(options[index + 1], '/home/seat/' + conf + '/' + log)
-    writeFileSync(path + '.new', readFileSync(path), { mode: 0o600 })
-    renameSync(path + '.new', path)
-    assert.equal(subscription(root, slot), path)
-    rmSync(join(dir, log), { recursive: true })
-    symlinkSync(history, join(dir, log))
-    assert.throws(() => prepareHistory(slot, login, history + '-next'), /LOGIN_REQUIRED/)
-  }
-})
 test('only explicit online check sends one fixed request per seat and validates attached model evidence', async () => {
   let calls = 0,
     closed = 0,
@@ -719,9 +657,9 @@ test('only explicit online check sends one fixed request per seat and validates 
     prepare(
       cfg,
       () => {},
-      (slot, write, files) => {
+      (slot, write, cwd) => {
         assert.equal(write, false)
-        assert.deepEqual(files, [])
+        assert.equal(cwd, undefined)
         const cli = new Direct(async (command) => {
           if ('check' in command) return { code: 0, stdout: '' }
           calls++
@@ -737,7 +675,6 @@ test('only explicit online check sends one fixed request per seat and validates 
           close: async () => {
             closed++
             return {
-              files: [],
               evidence: {
                 session: cli.identity().session,
                 native: randomUUID(),

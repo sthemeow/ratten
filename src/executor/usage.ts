@@ -1,4 +1,10 @@
 import { z } from 'zod'
+// Keep banners and diagnostic text out of the report.
+export const cliVersion = z
+  .string()
+  .max(80)
+  .regex(/^(?:unknown|v?\d+(?:\.\d+)+(?:[-+][A-Za-z0-9.+-]+)?)$/)
+  .catch('unknown')
 const tokens = z.int().nonnegative()
 const usd = z.number().nonnegative()
 export const usage = z.strictObject({
@@ -27,10 +33,18 @@ export function counters(agent: string, event: Record<string, unknown>): Usage {
 }
 // stderr can contain the task, repository content or an auth challenge.
 // Only recognized diagnostic fragments ever cross the worker boundary.
+const phrases =
+  'invalid api key|unexpected argument|unknown option|unknown model|invalid model|model not found|not logged in|login required|authentication failed|unauthorized|forbidden|permission denied|connection refused|connection reset|network error|timed out|certificate verify failed|rate limit|quota exceeded|billing error|sandbox error|401|403|429|502|503|504'
+export function redact(text: string) {
+  const tail = text.slice(-16384).toLowerCase().replace(/[_-]/g, ' ')
+  if (!tail.trim()) return ''
+  return [
+    ...(tail.match(new RegExp('\\b(?:' + phrases + ')\\b', 'g')) ?? []).slice(0, 16),
+    '[redacted]',
+  ].join(' ')
+}
 export const stderr = z
   .string()
   .max(512)
-  .regex(
-    /^(?:\[redacted\]|invalid api key|unexpected argument|unknown option|unknown model|invalid model|model not found|not logged in|login required|authentication failed|unauthorized|forbidden|permission denied|connection refused|connection reset|network error|timed out|certificate verify failed|rate limit|quota exceeded|billing error|sandbox error|stdout limit|401|403|429|502|503|504| )*$/,
-  )
+  .regex(new RegExp('^(?:\\[redacted\\]|' + phrases + '|stdout limit| )*$'))
 export const exitInfo = z.strictObject({ code: z.int(), stderr })

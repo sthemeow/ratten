@@ -77,14 +77,20 @@ function restoreBlobs(repo: string, tree: string, dest: string) {
     writeFileSync(path, bytes, { flag: 'wx', mode: mode === '100755' ? 0o755 : 0o644 })
   }
 }
-function walk(dir: string, visit: (path: string, rel: string) => void, rel = '') {
+function walk(
+  dir: string,
+  visit: (path: string, rel: string) => void,
+  rel = '',
+  included?: Set<string>,
+) {
   for (const name of readdirSync(join(dir, rel))) {
     if (!rel && name === '.git') continue
     const key = join(rel, name),
       full = join(dir, key)
+    if (included && !included.has(key)) continue
     validateName(name)
     const st = lstatSync(full)
-    if (st.isDirectory()) walk(dir, visit, key)
+    if (st.isDirectory()) walk(dir, visit, key, included)
     else if (st.isFile() && st.nlink === 1) visit(full, key)
     else throw Error('UNSUPPORTED_ENTRY')
   }
@@ -110,13 +116,14 @@ export function removeCopy(dir: string) {
   rmSync(dir, { recursive: true, force: true })
 }
 
-// Only the controller calls git in the vault. No checkout reads the writer's .git,
-// index, hooks or ignore rules. Local trusted fixture repositories only.
+// A private clone per run keeps worktree registrations out of the source repo.
 export class Vault {
   root: string
   repo: string
   base: string
-  constructor(root: string, base: string) {
+  private work: string
+  constructor(root: string, base: string, work = root) {
+    this.work = resolve(work)
     this.root = resolve(root)
     this.repo = join(this.root, 'vault')
     this.base = base
@@ -146,15 +153,14 @@ export class Vault {
   }
   writer(lane: string) {
     if (!/^[A-Za-z][a-zA-Z0-9_-]*$/.test(lane)) throw Error('INVALID_LANE')
-    return join(this.root, 'writer-' + lane)
+    return join(this.work, 'writer-' + lane)
   }
   checkout(lane: string) {
     const dest = this.writer(lane)
-    git(this.root, ['clone', '--no-local', '--no-checkout', '--', this.repo, dest])
-    git(dest, ['update-ref', '--no-deref', 'HEAD', this.base])
+    mkdirSync(this.work, { recursive: true, mode: 0o700 })
+    git(this.repo, ['worktree', 'add', '--detach', '--no-checkout', dest, this.base])
     git(dest, ['read-tree', this.base])
     restoreBlobs(this.repo, this.base, dest)
-    git(dest, ['remote', 'remove', 'origin'])
     return dest
   }
   private indexed<T>(work: (idx: string) => T) {
@@ -166,27 +172,54 @@ export class Vault {
       rmSync(idx + '.lock', { force: true })
     }
   }
-  tree(dir: string) {
+  tree(dir: string, included?: Set<string>) {
     if (!lstatSync(dir).isDirectory()) throw Error('INVALID_ROOT')
     return this.indexed((idx) => {
       git(this.repo, ['read-tree', '--empty'], undefined, idx)
       const records: string[] = []
       let total = 0
-      walk(dir, (path, rel) => {
-        const st = lstatSync(path)
-        total += st.size
-        if (total > 16 * 1024 * 1024 || records.length >= 2000) throw Error('FIXTURE_LIMIT')
-        const blob = git(this.repo, ['hash-object', '-w', '--stdin'], readFileSync(path))
-          .toString()
-          .trim()
-        records.push((st.mode & 0o111 ? '100755' : '100644') + ' ' + blob + '\t' + rel + '\0')
-      })
+      walk(
+        dir,
+        (path, rel) => {
+          const st = lstatSync(path)
+          total += st.size
+          if (total > 16 * 1024 * 1024 || records.length >= 2000) throw Error('FIXTURE_LIMIT')
+          const blob = git(this.repo, ['hash-object', '-w', '--stdin'], readFileSync(path))
+            .toString()
+            .trim()
+          records.push((st.mode & 0o111 ? '100755' : '100644') + ' ' + blob + '\t' + rel + '\0')
+        },
+        '',
+        included,
+      )
       git(this.repo, ['update-index', '-z', '--index-info'], records.join(''), idx)
       return git(this.repo, ['write-tree'], undefined, idx).toString().trim()
     })
   }
   seal(lane: string): Snapshot {
-    const tree = this.tree(this.writer(lane))
+    const dir = this.writer(lane)
+    // Use the frozen index, not the writer's staging area or current HEAD.
+    const names = git(dir, [
+      '--git-dir=' + join(this.repo, '.git'),
+      '--work-tree=' + dir,
+      'ls-files',
+      '--cached',
+      '--others',
+      '--exclude-standard',
+      '--exclude=node_modules/',
+      '-z',
+    ])
+    const included = new Set<string>()
+    for (const name of new TextDecoder('utf8', { fatal: true, ignoreBOM: true })
+      .decode(names)
+      .split('\0')) {
+      if (!name) continue
+      if (name.endsWith('/')) throw Error('UNSUPPORTED_ENTRY')
+      included.add(name)
+      for (let i = name.indexOf('/'); i >= 0; i = name.indexOf('/', i + 1))
+        included.add(name.slice(0, i))
+    }
+    const tree = this.tree(dir, included)
     const base = this.base
     const bytes = git(this.repo, [
       'diff',
@@ -295,11 +328,15 @@ export class Vault {
       throw e
     }
   }
-  copy(s: Snapshot, readOnlyMode = false) {
+  copy(s: Snapshot, readOnlyMode = false, review = false) {
     const dir = mkdtempSync(join(this.root, 'copy-'))
     try {
-      this.materialize(s, dir)
+      const patch = this.materialize(s, dir)
       if (this.tree(dir) !== s.tree) throw Error('TREE_MISMATCH')
+      if (review) {
+        mkdirSync(join(dir, '.ratten'))
+        writeFileSync(join(dir, '.ratten/review.patch'), patch)
+      }
       if (readOnlyMode) readOnly(dir)
       return dir
     } catch (e) {

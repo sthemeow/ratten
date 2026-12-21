@@ -53,10 +53,10 @@ test('quota diagnostics survive a noisy stdout and tool policy stays role specif
   const actor = { agent: 'claude', model: 'alpha', family: 'claude', effort: 'high' as const }
   assert.ok(command(actor, true).join(' ').includes('Bash'))
   assert.doesNotMatch(command(actor, false).join(' '), /Bash|Edit|Write/)
-  const outer = seatPolicy.parse({ codexSandbox: 'outer', claudeWriter: ['Read'] })
-  assert.ok(!command(actor, true, undefined, outer).join(' ').includes('Bash'))
-  assert.ok(
-    command({ ...actor, agent: 'codex' }, false, undefined, outer).includes('danger-full-access'),
-  )
+  const limited = seatPolicy.parse({ claudeWriter: ['Read'] })
+  assert.ok(!command(actor, true, undefined, limited).includes('Bash'))
+  assert.ok(command(actor, false).includes('plan'))
+  assert.ok(command({ ...actor, agent: 'codex' }, false).includes('read-only'))
+  assert.ok(command({ ...actor, agent: 'codex' }, true).includes('workspace-write'))
   assert.throws(() => seatPolicy.parse({ claudeWriter: ['other'] }))
 })

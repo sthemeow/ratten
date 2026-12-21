@@ -17,13 +17,12 @@ export type Hello = z.infer<typeof hello>
 const nonce = z.uuid()
 const initial = z.strictObject({
   op: z.literal('launch'),
-  files: z.unknown(),
+  cwd: z.string().startsWith('/'),
   grant: z.strictObject({
     run: nonce,
     step: z.string(),
     epoch: z.int().positive(),
     hash: z.string().length(64),
-    patch: z.string().nullable(),
     plan: z
       .object({
         execution: z.string(),
@@ -39,16 +38,15 @@ const initial = z.strictObject({
 })
 export interface Seat {
   cli: Direct
-  close: (collect: boolean) => Promise<Closed>
+  close: () => Promise<Closed>
 }
 export interface Pool {
   info: Hello
   open: (
     actor: Model,
     write: boolean,
-    files: unknown,
+    cwd: string,
     signal: AbortSignal,
-    patch?: Buffer,
     waiting?: () => Promise<void>,
   ) => Promise<Seat>
   reserve: (key: string) => void
@@ -58,7 +56,7 @@ export async function serveLane(pool: Pool, wire: Channel, signal: AbortSignal) 
   const send = (value: unknown) => wire.send({ ok: true, value })
   const first = await wire.receive()
   if (z.strictObject({ op: z.literal('hello') }).safeParse(first).success) return send(pool.info)
-  const { grant: g, files } = initial.parse(first)
+  const { grant: g, cwd } = initial.parse(first)
   const refused = (error: string) =>
     send({
       stopped: true,
@@ -73,43 +71,34 @@ export async function serveLane(pool: Pool, wire: Channel, signal: AbortSignal) 
   const actor = match[0]?.actor,
     kind = match[0]?.kind
   if (
-    (g.patch !== null && !z.base64().safeParse(g.patch).success) ||
     sha(canonical(plan)) !== g.hash ||
     match.length !== 1 ||
     !actor ||
-    (kind !== 'write' && kind !== 'review') ||
-    (kind === 'write') !== (g.patch === null)
+    (kind !== 'write' && kind !== 'review')
   )
     return refused('BAD_GRANT')
   if (plan.execution !== pool.info.profile || !accepts(pool.info, actor)) return refused('BAD_GRANT')
   const prompt = canonical({
     instructions: plan.prompts[kind],
     task: plan.request.task,
-    patch: kind === 'review' ? '/work/.ratten/review.patch' : null,
+    patch: kind === 'review' ? '.ratten/review.patch' : null,
   })
   if (Buffer.byteLength(prompt) > 120000) return refused('PROMPT_LIMIT')
   pool.reserve(canonical([g.run, g.step]))
   let seat: Seat
   let session: string
   try {
-    seat = await pool.open(
-      actor,
-      kind === 'write',
-      files,
-      signal,
-      g.patch === null ? undefined : Buffer.from(g.patch, 'base64'),
-      async () => {
-        // Keep the connection alive while queued. No worker exists yet.
-        await send({ waiting: true })
-        const next = z.strictObject({ op: z.enum(['poll', 'cancel']) }).parse(await wire.receive())
-        if (next.op === 'cancel') throw new IdleFailure(Error('CANCELLED'), 'CANCELLED')
-      },
-    )
+    seat = await pool.open(actor, kind === 'write', cwd, signal, async () => {
+      // Keep the connection alive while queued. No worker exists yet.
+      await send({ waiting: true })
+      const next = z.strictObject({ op: z.enum(['poll', 'cancel']) }).parse(await wire.receive())
+      if (next.op === 'cancel') throw new IdleFailure(Error('CANCELLED'), 'CANCELLED')
+    })
     try {
       signal.throwIfAborted()
       session = await seat.cli.launch(actor, plan.workflow.tools)
     } catch (e) {
-      await seat.close(false)
+      await seat.close()
       throw new IdleFailure(e, 'LAUNCH_FAILED')
     }
   } catch (e) {
@@ -118,8 +107,7 @@ export async function serveLane(pool: Pool, wire: Channel, signal: AbortSignal) 
   }
   let closed = false
   try {
-    let delivered = false
-    await send({ session })
+    await send({ session, cliVersion: seat.cli.version })
     let state: 'send' | 'wait' | 'read' | 'end' = 'send'
     let previous: Receipt | undefined,
       turn = 0
@@ -133,10 +121,7 @@ export async function serveLane(pool: Pool, wire: Channel, signal: AbortSignal) 
         .parse(await wire.receive())
       if (m.op === 'stop') {
         closed = true
-        const result = await seat.close(kind === 'write' && delivered)
-        // Even a result with too many encoded path bytes must return the stop ack.
-        if (result.files && Buffer.byteLength(JSON.stringify(result)) > maxFrame - 256)
-          return await send({ session, stopped: true, error: 'SIZE' })
+        const result = await seat.close()
         return await send({ session, stopped: true, ...result })
       }
       if (m.op !== state || m.request !== (state === 'send' ? undefined : previous?.request))
@@ -162,7 +147,6 @@ export async function serveLane(pool: Pool, wire: Channel, signal: AbortSignal) 
         } else {
           const r = await seat.cli.read(previous!)
           if (Buffer.byteLength(JSON.stringify(r)) > maxFrame - 256) throw new MissingFinal()
-          delivered = true
           state = kind === 'review' && turn <= plan.workflow.formatRetries ? 'send' : 'end'
           value = r
         }
@@ -183,6 +167,6 @@ export async function serveLane(pool: Pool, wire: Channel, signal: AbortSignal) 
       await send(value)
     }
   } finally {
-    if (!closed) await seat.close(false)
+    if (!closed) await seat.close()
   }
 }

@@ -6,7 +6,11 @@ import { join } from 'node:path'
 import { once } from 'node:events'
 import { createServer } from 'node:net'
 import { setTimeout as delay } from 'node:timers/promises'
-import { healthy, serve } from '../src/service/index.ts'
+import { socketPath, listen } from '../src/direct/ipc.ts'
+import { arena } from '../src/direct/pool.ts'
+import { yaml } from '../src/config/index.ts'
+import { readFileSync } from 'node:fs'
+import { execution, healthy, serve } from '../src/service/index.ts'
 import { DatabaseSync } from 'node:sqlite'
 import { fixture } from './fixture.ts'
 import { settings, credential } from '../src/service/config.ts'
@@ -131,10 +135,7 @@ test('actor, owner, pipeline, digest and expiry are bound at preview; one start 
   db.close()
   assert.throws(() => x.run(agent, p), /EXPIRED/)
   const old = x.preview()
-  appendFileSync(
-    join(x.config, 'workflows/race.yaml'),
-    '\ntools: {codexSandbox: outer, claudeWriter: [Read, Edit]}\n',
-  )
+  appendFileSync(join(x.config, 'workflows/race.yaml'), '\ntools: {claudeWriter: [Read, Edit]}\n')
   assert.throws(() => x.run(agent, old), /PLAN_CHANGED/)
   const fresh = x.preview()
   const r = x.run(agent, fresh)
@@ -498,4 +499,34 @@ test('owner can compare both verified changes, checks and blocked findings befor
   assert.throws(() => j.pick(human, request), /NOT_ELIGIBLE/)
   const valid = 3 - blocked.candidate
   assert.equal(j.pick(human, { run, candidate: valid }).selected, valid)
+})
+
+test('direct App discovers the same private socket as the arena without system accounts', async (t) => {
+  const { root, file, raw } = setup(t)
+  const cfg = arena.parse(yaml(readFileSync('examples/arena.yaml', 'utf8')))
+  assert.deepEqual(
+    cfg.seats.map((s) => s.cli),
+    ['~/.local/bin/claude', '~/.local/bin/codex'],
+  )
+  assert.throws(() =>
+    arena.parse({ ...cfg, seats: cfg.seats.map((s) => ({ ...s, cli: '~/../other' })) }),
+  )
+  writeFileSync(file, JSON.stringify({ ...raw, executor: { mode: 'direct', socket: '../x.sock' } }))
+  assert.throws(() => settings(file, root))
+  writeFileSync(file, JSON.stringify({ ...raw, executor: { mode: 'direct' } }))
+  const s = settings(file, root)
+  writeFileSync(
+    join(root, 'examples/models.yaml'),
+    JSON.stringify({ models: { alpha: cfg.actors[0], beta: cfg.actors[1] } }),
+  )
+  const profile = 'direct-' + 'a'.repeat(64)
+  const server = await listen(socketPath(s.root, cfg.socket), async (c) => {
+    const op = await c.receive()
+    if ((op as { op?: string })?.op === 'hello')
+      await c.send({ ok: true, value: { profile, capacity: 2, actors: cfg.actors } })
+  })
+  t.after(() => server.close())
+  const remote = await execution(s)
+  assert.ok('profile' in remote)
+  assert.equal(remote.profile, profile)
 })

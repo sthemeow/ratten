@@ -1,3 +1,4 @@
+import { socketName } from '../direct/ipc.ts'
 import { closeSync, constants, fstatSync, openSync, readFileSync, realpathSync } from 'node:fs'
 import { isAbsolute, join, normalize } from 'node:path'
 import { z } from 'zod'
@@ -51,7 +52,7 @@ const config = z.strictObject({
     z.strictObject({ mode: z.literal('simulation') }),
     z.strictObject({
       mode: z.literal('direct'),
-      address: z.string().regex(/^unix:\/\/\/srv\/ratten\/ipc\/[A-Za-z0-9_-]+\.sock$/),
+      socket: socketName,
     }),
   ]),
 })

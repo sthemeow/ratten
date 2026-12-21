@@ -1,10 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import { z } from 'zod'
-import { counters, usage, exitInfo, type Usage } from '../executor/usage.ts'
+import { cliVersion, counters, usage, exitInfo, type Usage } from '../executor/usage.ts'
 import { modelId } from '../executor/evidence.ts'
 import { seatPolicy, type SeatPolicy, type Model } from '../config/index.ts'
 import type { Receipt, Wait } from '../executor/index.ts'
-export const versions = { claude: '2.1.353', codex: '0.179.0' } as const
 export type Raw = { code: number; stdout: string; stderr?: string; noQuota?: boolean }
 type Invoke = (
   input: { check: true } | { args: string[]; prompt: string; stdoutBytes: number },
@@ -43,7 +42,7 @@ export function command(
       '--effort',
       effort,
       '--permission-mode',
-      write ? 'acceptEdits' : 'dontAsk',
+      write ? 'acceptEdits' : 'plan',
       '--tools',
       write ? policy.claudeWriter.join(',') : 'Read,Glob,Grep',
       ...(write ? ['--allowedTools', policy.claudeWriter.join(',')] : []),
@@ -55,18 +54,18 @@ export function command(
     '--json',
     '--ignore-user-config',
     '--ignore-rules',
-    '--skip-git-repo-check',
+    ...(!write ? ['--skip-git-repo-check'] : []),
     '--model',
     model,
     '-c',
     'model_reasoning_effort="' + effort + '"',
     '--sandbox',
-    policy.codexSandbox === 'outer' ? 'danger-full-access' : write ? 'workspace-write' : 'read-only',
+    write ? 'workspace-write' : 'read-only',
     ...(resume ? ['resume', resume] : []),
     '-',
   ]
 }
-const quota =
+export const quota =
   /billing_error|credit balance is too low|usage limit|rate.limit|out of credits|quota exceeded|insufficient.quota|reached your .*limit|hit your .*limit/i
 // Failure events may still carry billable usage. Do not attribute unrelated or nested turns.
 export function reportedUsage(agent: string, stdout: string, resume?: string) {
@@ -176,6 +175,7 @@ export function parseStream(agent: string, raw: Raw, resume?: string) {
   return { native, models, rerouted, text: z.string().parse(text), entries }
 }
 export class Direct {
+  version = 'unknown'
   private invoke: Invoke
   private write: boolean
   private actor?: Model
@@ -195,14 +195,17 @@ export class Direct {
     this.invoke = invoke
     this.write = write
   }
-  async check(
-    agent: string,
-    models: string[],
-  ): Promise<null | { week: number | null; session: number | null }> {
-    if (!models.length || (await this.invoke({ check: true })).code !== 0)
-      throw Error('PREFLIGHT_FAILED')
+  async check(agent: string, models: string[]) {
+    if (!models.length) throw Error('PREFLIGHT_FAILED')
+    const result = await this.invoke({ check: true })
+    if (result.code !== 0) throw Error('PREFLIGHT_FAILED')
+    this.version = cliVersion.parse(
+      result.stdout
+        .trim()
+        .split(/\s+/)
+        .find((s) => /^v?\d+\./.test(s)),
+    )
     this.agent = agent
-    return null
   }
   private policy = seatPolicy.parse({})
   async launch(actor: Model, policy?: SeatPolicy) {

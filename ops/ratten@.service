@@ -1,5 +1,6 @@
 [Unit]
 Description=Ratten Raft App %i
+After=ratten-arena.service
 StartLimitIntervalSec=180
 StartLimitBurst=5
 
@@ -8,6 +9,8 @@ Type=exec
 WorkingDirectory=%h/ratten
 Environment=PATH=/opt/node-v24.24.0/bin:/usr/bin:/bin
 UMask=0077
+StateDirectory=ratten
+StateDirectoryMode=0700
 NoNewPrivileges=yes
 LimitCORE=0
 ExecStart=/opt/node-v24.24.0/bin/node src/cli/service.ts start %h/.config/ratten/%i.yaml
