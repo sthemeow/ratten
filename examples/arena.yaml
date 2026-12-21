@@ -1,11 +1,11 @@
 version: 1
-address: unix:///srv/ratten/ipc/arena-a.sock
+socket: arena.sock
 reserveMiB: 3072
 extraPerSeatMiB: 1536
 seats:
-  - {name: claude-a, agent: claude}
-  - {name: codex-a, agent: codex}
-# Replace these placeholders with IDs returned by the seat catalogs.
+  - {name: claude-a, agent: claude, cli: ~/.local/bin/claude}
+  - {name: codex-a, agent: codex, cli: ~/.local/bin/codex}
+# Replace these placeholders with model IDs supported by your local CLIs.
 actors:
   - {agent: claude, family: claude, model: replace-claude-id, effort: high}
   - {agent: codex, family: openai, model: replace-codex-id, effort: high}

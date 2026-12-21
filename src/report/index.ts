@@ -1,4 +1,4 @@
-import { usage } from '../executor/usage.ts'
+import { cliVersion, usage } from '../executor/usage.ts'
 import { evidence, modelIssue } from '../executor/evidence.ts'
 import type { Run } from '../store/index.ts'
 const safe = new Set([
@@ -31,7 +31,6 @@ const safe = new Set([
   'worker_failed',
   'no_quota',
   'login_required',
-  'version_mismatch',
   'preflight_failed',
   'bad_grant',
   'prompt_limit',
@@ -112,7 +111,11 @@ export function render(run: Run) {
                 ' candidate=' +
                 (run.plan.matrix.findIndex((m) => m.lane === s.lane) + 1) +
                 ' ' +
-                'requested=' +
+                'cli=' +
+                s.actor!.agent +
+                ' version=' +
+                cliVersion.parse(row.result.cliVersion) +
+                ' requested=' +
                 s.actor!.model +
                 ' actual=' +
                 (e?.actual ?? 'unknown') +

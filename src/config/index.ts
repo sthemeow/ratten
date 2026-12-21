@@ -44,7 +44,6 @@ export const seatPolicy = z.strictObject({
     .max(6)
     .refine((v) => new Set(v).size === v.length)
     .default(['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash']),
-  codexSandbox: z.enum(['nested', 'outer']).default('outer'),
   stdoutBytes: z
     .int()
     .min(65536)

@@ -1,4 +1,4 @@
-import { mkdirSync, writeFileSync } from 'node:fs'
+import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { requestSchema } from '../config/index.ts'
@@ -84,7 +84,9 @@ export class Engine {
   private executor: Executor
   private controllers = new Map<string, Set<AbortController>>()
   store: Store
-  constructor(root: string, executor: Executor) {
+  private workRoot?: string
+  constructor(root: string, executor: Executor, workRoot?: string) {
+    this.workRoot = workRoot
     this.root = resolve(root)
     mkdirSync(this.root, { recursive: true, mode: 0o700 })
     this.store = new Store(join(this.root, 'ratten.db'))
@@ -94,7 +96,11 @@ export class Engine {
     this.store.close()
   }
   private vault(run: Run) {
-    return new Vault(join(this.root, run.id), run.plan.base)
+    return new Vault(
+      join(this.root, run.id),
+      run.plan.base,
+      this.workRoot && join(this.workRoot, run.id),
+    )
   }
   start(input: Start) {
     const request = requestSchema.parse(input.request)
@@ -265,9 +271,11 @@ export class Engine {
         }
         case 'review': {
           const s = snapshot(run, step.lane)
-          const dir = vault.copy(s, true)
+          const dir = vault.copy(s, true, true)
           try {
-            const issues = await this.session(job, dir, c.signal, result, vault.check(s))
+            const issues = await this.session(job, dir, c.signal, result)
+            chmodSync(dir, 0o700)
+            removeCopy(join(dir, '.ratten'))
             if (vault.tree(dir) !== s.tree) throw new Failure('mismatch')
             result = { ...result, ...s, issues }
           } finally {
@@ -310,13 +318,7 @@ export class Engine {
       if (!group.size) this.controllers.delete(run.id)
     }
   }
-  private async session(
-    { lease, step, run }: Claim,
-    cwd: string,
-    signal: AbortSignal,
-    result: Result,
-    diff?: Buffer,
-  ) {
+  private async session({ lease, step, run }: Claim, cwd: string, signal: AbortSignal, result: Result) {
     const actor = step.actor!
     const role = step.kind === 'write' ? 'write' : 'review'
     const exec = this.executor
@@ -327,7 +329,6 @@ export class Engine {
       epoch: lease.epoch,
       plan: run.plan,
       hash: run.plan_sha256,
-      patch: diff?.toString('base64') ?? null,
     }
     record('launch.intent', { role, model: actor.model, family: actor.family })
     const handle = await exec.launch({ actor, role, cwd, signal, grant }).catch((e) => {
@@ -342,11 +343,12 @@ export class Engine {
       if (handle.model !== actor.model || handle.family !== actor.family)
         throw new Failure('model_mismatch')
       record('launch', handle)
+      if (handle.cliVersion) result.cliVersion = handle.cliVersion
       const plan = run.plan
       const prompt = canonical({
         instructions: plan.prompts[role],
         task: plan.request.task,
-        patch: diff ? '/work/.ratten/review.patch' : null,
+        patch: role === 'review' ? '.ratten/review.patch' : null,
       })
       for (let turn = 0; turn <= plan.workflow.formatRetries; turn++) {
         signal.throwIfAborted()

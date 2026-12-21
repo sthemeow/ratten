@@ -66,12 +66,12 @@ test('delayed arena startup retries absent sockets but does not conceal configur
   await assert.rejects(
     waitForRunner(
       async () => {
-        throw Error('PEER_UID')
+        throw Error('PRIVATE_STATE_REQUIRED')
       },
       ac.signal,
       1,
     ),
-    /PEER_UID/,
+    /PRIVATE_STATE_REQUIRED/,
   )
   ac.abort()
   await assert.rejects(

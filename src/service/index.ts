@@ -13,7 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { join } from 'node:path'
 import { Engine, preview } from '../engine/index.ts'
 import { Remote } from '../direct/client.ts'
-import { uid } from '../direct/ipc.ts'
+import { socketPath } from '../direct/ipc.ts'
 import { catalog, yaml } from '../config/index.ts'
 import { FakeExecutor } from '../executor/fake.ts'
 import { Jobs } from '../app/jobs.ts'
@@ -70,9 +70,7 @@ export function preflight(s: Settings) {
 }
 export async function execution(s: Settings) {
   if (s.cfg.executor.mode === 'simulation') return new FakeExecutor()
-  const peer = uid('ratten-runner')
-  if (process.getuid!() !== uid('ratten') || process.getuid!() === peer) throw Error('WRONG_USER')
-  const remote = await Remote.open(s.cfg.executor.address.slice('unix://'.length), peer)
+  const remote = await Remote.open(socketPath(s.root, s.cfg.executor.socket))
   const repos = Object.values(s.cfg.pipelines)
 
   for (const repo of repos) {
@@ -115,7 +113,7 @@ export async function serve(s: Settings, signal: AbortSignal, fetcher = fetch) {
     } else writeFileSync(marker, cfg.executor.mode, { mode: 0o600, flag: 'wx' })
     heartbeat(state, 'starting')
     const auth = new Auth(cfg, secret, fetcher)
-    engine = new Engine(state, executor)
+    engine = new Engine(state, executor, cfg.executor.mode === 'direct' ? join(root, 'work') : undefined)
     jobs = new Jobs(state, cfg, engine, admission)
     for (const [pipeline, p] of Object.entries(cfg.pipelines))
       jobs.invoke({ type: 'human', sub: p.owners[0] }, 'describe_pipeline', { pipeline })

@@ -4,6 +4,7 @@ import { canonical, freeze, sha, type Plan, type Step } from '../plan/index.ts'
 
 export type Outcome = 'ok' | 'failed' | 'unknown' | 'cancelled' | 'skipped'
 export type Result = {
+  cliVersion?: string
   code: string
   head?: string
   tree?: string

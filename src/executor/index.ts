@@ -1,5 +1,11 @@
 import type { Model } from '../config/index.ts'
-export type Launch = { kind: 'structured' | 'terminal'; session: string; model: string; family: string }
+export type Launch = {
+  cliVersion?: string
+  kind: 'structured' | 'terminal'
+  session: string
+  model: string
+  family: string
+}
 export type Receipt = { session: string; request: string }
 export type Wait = Receipt & {
   status: 'done' | 'timed_out' | 'fenced' | 'refused' | 'unproven'
@@ -16,7 +22,6 @@ export type Grant = {
   epoch: number
   plan: import('../plan/index.ts').Plan
   hash: string
-  patch: string | null
 }
 export type Job = {
   grant?: Grant
