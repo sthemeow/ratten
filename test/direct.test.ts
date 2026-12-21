@@ -464,7 +464,7 @@ test('bad writer model and exhausted CLI quota stop before tests and review, rel
     assert.equal(r.unconfirmed_stops, 0)
     assert.equal(r.candidates[0].reason, code)
     assert.equal(r.candidates[0].tests + r.candidates[0].reviews, 0)
-    assert.match(engine.report(id), /额度未知/)
+    assert.match(engine.report(id), /Remaining quota unknown/)
   }
   assert.equal(ops.size, 2)
 })

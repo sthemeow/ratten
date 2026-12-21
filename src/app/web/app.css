@@ -2,13 +2,24 @@
   font:
     15px/1.55 system-ui,
     sans-serif;
-  color: #192e2b;
-  background: #f2f4f0;
-  --green: #195343;
-  --edge: #d7dfd9;
+  color-scheme: light dark;
+  --panel: light-dark(white, #182723);
+  --field: light-dark(white, #111d1b);
+  --secondary: light-dark(#536960, #abc4ba);
+  --on-green: light-dark(white, #09281d);
+  color: light-dark(#192e2b, #e8f2ed);
+  background: light-dark(#f2f4f0, #0e1917);
+  --green: light-dark(#195343, #8fdfc1);
+  --edge: light-dark(#d7dfd9, #374e47);
 }
 * {
   box-sizing: border-box;
+}
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
 }
 body,
 h1,
@@ -36,7 +47,9 @@ strong {
   gap: 14px;
 }
 header .wrap {
-  height: 72px;
+  min-height: 72px;
+  flex-wrap: wrap;
+  padding: 10px 0;
 }
 strong {
   letter-spacing: -0.04em;
@@ -45,6 +58,16 @@ strong {
 #mode {
   margin-left: auto;
   color: #cef495;
+}
+#theme {
+  color-scheme: dark;
+  background: #102f2a;
+  color: white;
+  border: 1px solid #60857d;
+  padding: 6px 8px;
+  border-radius: 9px;
+  font: inherit;
+  cursor: pointer;
 }
 #logout {
   background: transparent;
@@ -76,7 +99,7 @@ h3 {
 }
 section,
 aside {
-  background: white;
+  background: var(--panel);
   border: 1px solid var(--edge);
   padding: 30px;
   border-radius: 16px;
@@ -98,8 +121,8 @@ button,
 a {
   font: inherit;
   cursor: pointer;
-  background: white;
-  border: 1px solid #bbc9c4;
+  background: var(--panel);
+  border: 1px solid light-dark(#bbc9c4, #506c63);
   border-radius: 9px;
   padding: 10px 16px;
   text-decoration: none;
@@ -108,7 +131,7 @@ a {
 }
 button:hover {
   border-color: var(--green);
-  background: #eff7ef;
+  background: light-dark(#eff7ef, #213d33);
 }
 button:disabled {
   opacity: 0.65;
@@ -117,15 +140,15 @@ button:disabled {
 .primary,
 a {
   background: var(--green);
-  color: white;
+  color: var(--on-green);
   border-color: var(--green);
 }
 .primary:hover,
 a:hover {
-  background: #26725d;
+  background: light-dark(#26725d, #acf3d6);
 }
 small {
-  color: #4d766b;
+  color: light-dark(#4d766b, #a3cebc);
   font:
     600 12px/2 ui-monospace,
     monospace;
@@ -133,7 +156,7 @@ small {
 }
 p,
 label span {
-  color: #60746b;
+  color: var(--secondary);
   overflow-wrap: anywhere;
 }
 #pipelines {
@@ -161,9 +184,9 @@ label span {
 }
 #runs button[aria-pressed='true'],
 #pipelines button[aria-pressed='true'] {
-  background: #edf6ec;
-  border-color: #41806f;
-  box-shadow: inset 0 0 0 1px #41806f;
+  background: light-dark(#edf6ec, #244338);
+  border-color: light-dark(#41806f, #7cc5a8);
+  box-shadow: inset 0 0 0 1px light-dark(#41806f, #7cc5a8);
 }
 form,
 #preview,
@@ -182,6 +205,7 @@ label span {
   font-weight: 400;
   font-size: 13px;
 }
+form select,
 input,
 textarea,
 pre {
@@ -194,8 +218,10 @@ pre {
   color: inherit;
   resize: vertical;
 }
+form select,
 input,
 textarea {
+  background: var(--field);
   font: 400 15px/1.5 system-ui;
 }
 :focus-visible {
@@ -206,7 +232,7 @@ pre {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   font: 13px/1.65 monospace;
-  background: #f6f8f5;
+  background: light-dark(#f6f8f5, #0e1917);
 }
 article p {
   margin: 6px 0 12px;
@@ -215,15 +241,15 @@ article p {
   margin: 10px 10px 0 0;
 }
 #error {
-  background: #ffe7df;
-  color: #8e2e0c;
+  background: light-dark(#ffe7df, #47251f);
+  color: light-dark(#8e2e0c, #ffb99f);
   margin-top: 20px;
   padding: 14px;
   border-radius: 10px;
 }
 @media (max-width: 730px) {
   .grid {
-    grid-template-columns: 1fr;
+    grid-template-columns: minmax(0, 1fr);
   }
   aside {
     max-height: 190px;
@@ -243,15 +269,39 @@ article p {
   button {
     padding: 9px 12px;
   }
+  header .wrap {
+    gap: 8px;
+  }
+  strong {
+    font-size: 19px;
+    gap: 6px;
+  }
+  #theme,
+  #logout {
+    font-size: 14px;
+    padding: 5px 8px;
+  }
   #mode {
+    order: 1;
+    flex-basis: 100%;
     font-size: 12px;
   }
+  #theme {
+    margin-left: auto;
+  }
+  #mode:empty {
+    display: none;
+  }
+}
+small,
+h2 {
+  overflow-wrap: anywhere;
 }
 details {
   margin: 14px 0;
   padding: 12px 14px;
   border-radius: 9px;
-  background: #f3f6f3;
+  background: light-dark(#f3f6f3, #203530);
   overflow-wrap: anywhere;
 }
 summary {
@@ -261,7 +311,7 @@ summary {
 }
 .diff {
   max-height: 26rem;
-  background: #fff;
+  background: var(--field);
   margin-bottom: 4px;
   tab-size: 4;
 }
@@ -273,12 +323,12 @@ h4 {
   padding: 12px;
   margin: 10px 0;
   border-left: 3px solid #b5802f;
-  background: #fff7e7;
+  background: light-dark(#fff7e7, #3c311d);
   overflow-wrap: anywhere;
 }
 .finding.critical,
 .finding.major {
-  background: #fff1eb;
+  background: light-dark(#fff1eb, #432820);
   border-color: #c7593b;
 }
 .finding p {

@@ -19,7 +19,7 @@ import { FakeExecutor } from '../executor/fake.ts'
 import { Jobs } from '../app/jobs.ts'
 import { Auth } from '../app/auth.ts'
 import { http } from '../app/http.ts'
-import { credential, type Settings } from './config.ts'
+import { credential, repositories, target, type Settings } from './config.ts'
 import { HostQueue } from './queue.ts'
 
 function privateDir(dir: string) {
@@ -59,22 +59,23 @@ export function healthy({ state }: Settings, now = Date.now()) {
 export function preflight(s: Settings) {
   const secret = credential(s)
   for (const pipeline of Object.values(s.cfg.pipelines)) {
-    const { repo, config, workflow, base, protectedPaths } = pipeline
-    const task = { title: 'Check', objective: 'Check', acceptance: ['Check'] }
-    if (
-      !preview({ repo, config, request: { workflow, base, task }, protectedPaths }).plan.workflow.display
-    )
-      throw Error('BAD_CONFIG')
+    for (const name of repositories(s.cfg, pipeline)) {
+      const { repo, config, workflow, base, protectedPaths } = target(s.cfg, pipeline, name)
+      const task = { title: 'Check', objective: 'Check', acceptance: ['Check'] }
+      if (
+        !preview({ repo, config, request: { workflow, base, task }, protectedPaths }).plan.workflow
+          .display
+      )
+        throw Error('BAD_CONFIG')
+    }
   }
   return secret
 }
 export async function execution(s: Settings) {
   if (s.cfg.executor.mode === 'simulation') return new FakeExecutor()
   const remote = await Remote.open(socketPath(s.root, s.cfg.executor.socket))
-  const repos = Object.values(s.cfg.pipelines)
-
-  for (const repo of repos) {
-    const { models } = catalog.parse(yaml(readFileSync(join(repo.config, 'models.yaml'), 'utf8')))
+  for (const pipeline of Object.values(s.cfg.pipelines)) {
+    const { models } = catalog.parse(yaml(readFileSync(join(pipeline.config, 'models.yaml'), 'utf8')))
     if (!Object.keys(models).length || Object.values(models).some((m) => !remote.accepts(m)))
       throw Error('MODEL_UNAVAILABLE')
   }

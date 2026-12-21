@@ -10,18 +10,21 @@ secretFile: /home/sthemeow/.config/ratten/app-secret
 # eventServerSlug: example
 agents:
   22222222-2222-4222-8222-222222222222: 33333333-3333-4333-8333-333333333333
+# Local checkouts for this Raft server. Only names are exposed to callers.
+repos:
+  fixture: /home/sthemeow/ratten-repos/11111111-1111-4111-8111-111111111111/fixture
+  # ebp: {path: /home/sthemeow/ratten-repos/11111111-1111-4111-8111-111111111111/ebp, base: main}
 pipelines:
   race:
     owners: [33333333-3333-4333-8333-333333333333]
     agents: [22222222-2222-4222-8222-222222222222]
-    repo: /home/sthemeow/fixture
     base: main
     config: /home/sthemeow/ratten/examples
     workflow: race
     protectedPaths: [deploy]
   solo:
+    repos: [fixture]
     owners: [33333333-3333-4333-8333-333333333333]
-    repo: /home/sthemeow/fixture
     base: main
     config: /home/sthemeow/ratten/examples
     workflow: solo

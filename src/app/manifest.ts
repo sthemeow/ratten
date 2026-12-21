@@ -1,6 +1,6 @@
 import { z } from 'zod'
 
-const pipeline = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
+const key = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
 const id = z.string().regex(/^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/)
 const task = z.strictObject({
   title: z.string().trim().min(1).max(180),
@@ -10,8 +10,8 @@ const task = z.strictObject({
 const run = z.strictObject({ run: id })
 export const inputs = {
   list_pipelines: z.strictObject({}),
-  describe_pipeline: z.strictObject({ pipeline }),
-  preview: z.strictObject({ pipeline, task }),
+  describe_pipeline: z.strictObject({ pipeline: key }),
+  preview: z.strictObject({ pipeline: key, repo: key, task }),
   run: z.strictObject({ preview: id, expected: z.string().regex(/^[a-f0-9]{64}$/) }),
   status: run,
   report: run,
@@ -19,9 +19,9 @@ export const inputs = {
 }
 export type Action = keyof typeof inputs
 const descriptions: Record<Action, string> = {
-  list_pipelines: 'List permitted pipelines and estimated costs.',
+  list_pipelines: 'List permitted pipelines, repository names and estimated costs.',
   describe_pipeline: 'Show workflow, required inputs, models and limits.',
-  preview: 'Validate a task and freeze a plan for 15 minutes. No execution.',
+  preview: 'Use a repo name from the pipeline repos list. Freeze a plan for 15 minutes. No execution.',
   run: 'Start the preview once. Supply its exact plan_sha256 as expected.',
   status: 'Read queue position, checks and selection.',
   report: 'Read the current report. No patch or raw model output.',
@@ -42,7 +42,7 @@ export function manifest(origin: string) {
       const { $schema: _, ...input_schema } = z.toJSONSchema(inputs[name])
       const required =
         name === 'preview'
-          ? ['preview', 'plan_sha256']
+          ? ['preview', 'repo', 'plan_sha256']
           : name === 'list_pipelines'
             ? ['pipelines']
             : name === 'describe_pipeline'

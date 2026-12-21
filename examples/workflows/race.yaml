@@ -17,7 +17,7 @@ limits: {jobs: 6, parallel: 2, stepMs: 600000, runMs: 2700000}
 # selection: manual
 blockOn: major
 display:
-  name: 双路互审
-  purpose: 两份实现并行开发，交叉审核后逐一比较。
+  name: Parallel cross-review
+  purpose: Compare two implementations after each model reviews the other’s work.
   inputs: [title, objective, acceptance]
   estimateUSD: 1

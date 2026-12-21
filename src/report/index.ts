@@ -93,10 +93,10 @@ export function render(run: Run) {
   const r = summary(run)
   if (!/^[0-9a-f-]{36}$/.test(r.run_id)) throw Error('INVALID_ID')
   return [
-    ...(run.truncated ? ['Transcript truncated (对话记录已截断).'] : []),
+    ...(run.truncated ? ['Transcript truncated.'] : []),
     ...(r.mode === 'direct'
       ? [
-          'CLI session records (本地会话记录). 额度未知。',
+          'CLI session records. Remaining quota unknown.',
           ...run.plan.steps
             .filter((s) => s.actor)
             .map((s, i) => {

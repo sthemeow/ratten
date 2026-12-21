@@ -35,7 +35,7 @@ test('collect only tracked files and Git-visible additions without trusting work
   writeFileSync(path('src/keep.log'), 'keep')
   writeFileSync(path('src/.gitignore'), 'compiled\n')
   writeFileSync(path('src/compiled'), 'generated')
-  writeFileSync(path('src/新增 file'), 'new')
+  writeFileSync(path('src/new 📄 file'), 'new')
   writeFileSync(path('.gitignore'), '*.log\na\ncache/\n!keep.log\n')
   const { tree } = vault.seal('X')
   const out = git(vault.repo, ['-c', 'core.quotePath=false', 'ls-tree', '--name-only', '-r', tree])
@@ -49,7 +49,7 @@ test('collect only tracked files and Git-visible additions without trusting work
     'mode',
     'src/.gitignore',
     'src/keep.log',
-    'src/新增 file',
+    'src/new 📄 file',
     'stage',
   ])
   assert.equal(git(vault.repo, ['show', tree + ':a']).toString(), 'tracked but now ignored')

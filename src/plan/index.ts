@@ -89,6 +89,7 @@ export function compile(
   base: string,
   protectedPaths: string[] = [],
   execution = 'fake',
+  repoKey?: string,
 ) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw Error('INVALID_BASE')
   const { cfg, models, req, prompts, suite } = load(root, raw)
@@ -151,6 +152,7 @@ export function compile(
     protectedPaths: [...new Set([...protectedDefaults, ...protectedPaths])].sort(),
     execution,
     repo,
+    ...(repoKey ? { repoKey } : {}),
     base,
     request: req,
     workflow: cfg,
