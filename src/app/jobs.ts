@@ -41,7 +41,10 @@ function description(pipeline: string, plan: Plan) {
 }
 export class Jobs {
   private cfg: Config
-  private engine: Pick<Engine, 'start' | 'preview' | 'tick' | 'status' | 'report' | 'patch' | 'cancel'>
+  private engine: Pick<
+    Engine,
+    'start' | 'preview' | 'tick' | 'status' | 'report' | 'inspect' | 'patch' | 'cancel'
+  >
   private queue: HostQueue
   private db: DatabaseSync
   private running = new Map<string, Promise<void>>()
@@ -226,6 +229,14 @@ export class Jobs {
           from: r.kind,
         })),
     }
+  }
+  inspect(a: Actor, body: unknown) {
+    if (a.type !== 'human') throw Error('FORBIDDEN')
+    const { run, candidate, page } = pick
+      .extend({ page: z.int().min(0).max(255).default(0) })
+      .parse(body)
+    this.get(a, run)
+    return this.engine.inspect(run, candidate, page)
   }
   pick(a: Actor, body: unknown) {
     if (a.type !== 'human') throw Error('FORBIDDEN')

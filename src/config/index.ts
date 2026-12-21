@@ -44,7 +44,12 @@ export const seatPolicy = z.strictObject({
     .max(6)
     .refine((v) => new Set(v).size === v.length)
     .default(['Read', 'Glob', 'Grep', 'Edit', 'Write', 'Bash']),
-  codexSandbox: z.enum(['nested', 'outer']).default('nested'),
+  codexSandbox: z.enum(['nested', 'outer']).default('outer'),
+  stdoutBytes: z
+    .int()
+    .min(65536)
+    .max(32 * 1024 * 1024)
+    .default(16 * 1024 * 1024),
 })
 export type SeatPolicy = z.infer<typeof seatPolicy>
 const workflow = z.strictObject({
@@ -67,8 +72,8 @@ const workflow = z.strictObject({
   limits: z.strictObject({
     jobs: z.int().positive().max(100),
     parallel: z.int().min(1).max(16),
-    stepMs: duration,
-    runMs: duration,
+    stepMs: duration.default(600000),
+    runMs: duration.default(2700000),
   }),
   selection: z.enum(['manual', 'auto']).default('manual'),
   blockOn: z.enum(['major', 'critical']),

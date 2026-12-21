@@ -139,6 +139,38 @@ export class Engine {
   report(id: string) {
     return render(this.checked(id))
   }
+  // Private human view. The action report exposes only counts and fixed metadata.
+  inspect(id: string, candidate: number, page: number) {
+    const run = this.store.get(id)
+    const lane = run.plan.matrix[candidate - 1]?.lane
+    if (!lane || run.status === 'running') throw Error('BAD_REQUEST')
+    const test = run.rows.find((r) => r.id === lane + '.test')!
+    const reviews = run.rows
+      .filter((r) => r.id.startsWith(lane + '.review.'))
+      .map((r) => ({
+        status: r.status,
+        reason: r.result.code,
+        findings: r.result.findings ?? [],
+      }))
+    let changes = null
+    const seal = run.rows.find((r) => r.id === lane + '.seal')!
+    if (seal.status === 'ok' || seal.result.code === 'protected_path') {
+      const { head, tree, base, patch } = seal.result
+      if (head && tree && base && patch) {
+        try {
+          changes = this.vault(run).inspect({ head, tree, base, patch }, page)
+        } catch {
+          /* Unverified bytes are never displayed. */
+        }
+      }
+    }
+    return {
+      candidate,
+      changes,
+      reviews,
+      test: { suite: run.plan.workflow.suite, status: test.status, reason: test.result.code },
+    }
+  }
   cancel(id: string) {
     this.store.cancel(id)
     for (const controller of this.controllers.get(id) ?? []) controller.abort()
@@ -314,7 +346,7 @@ export class Engine {
       const prompt = canonical({
         instructions: plan.prompts[role],
         task: plan.request.task,
-        patch: diff?.toString('base64') ?? null,
+        patch: diff ? '/work/.ratten/review.patch' : null,
       })
       for (let turn = 0; turn <= plan.workflow.formatRetries; turn++) {
         signal.throwIfAborted()
@@ -329,6 +361,22 @@ export class Engine {
         while (true) {
           signal.throwIfAborted()
           const w = await exec.wait(r, signal)
+          if (
+            w.status === 'done' &&
+            w.turn === 'own' &&
+            w.session === r.session &&
+            w.request === r.request
+          ) {
+            if (w.exit) {
+              record('cli.exit', { turn, ...w.exit })
+              if (w.exit.code !== 0 || w.outcome === 'failure')
+                console.error(JSON.stringify({ run: run.id, step: step.id, turn, ...w.exit }))
+            }
+            if (w.usage) {
+              record('usage', { turn, ...w.usage })
+              ;(result.usage ??= []).push(w.usage)
+            }
+          }
           if (validateWait(r, w)) {
             record('wait', w)
             break
@@ -347,6 +395,8 @@ export class Engine {
         if (role === 'write') return 0
         const parsed = review(answer.text, plan.workflow.blockOn)
         if (!parsed) continue
+        result.issues = parsed.issues
+        result.findings = parsed.findings
         record('verdict', parsed)
         if (!parsed.passed) throw new Failure('blocked')
         return parsed.issues

@@ -6,6 +6,7 @@ const el = (tag, text) => {
 }
 let pipeline,
   active,
+  finished = false,
   pending,
   revision = 0,
   busy = false
@@ -54,7 +55,7 @@ const modelText = (p) =>
 const estimate = (p) =>
   p.mode === 'simulation'
     ? '模拟执行 · 不调用模型'
-    : '预计 $' + p.estimateUSD.toFixed(2) + ' · 最多 ' + p.jobs + ' 次调用'
+    : '预计 $' + p.estimateUSD.toFixed(2) + ' · 最多 ' + p.jobs + ' 个 CLI 回合'
 function select(p) {
   pipeline = p
   pending = null
@@ -77,11 +78,86 @@ async function history() {
   )
   if (!runs.length) $('runs').append(el('p', '暂无任务'))
 }
+const outcome = (s) =>
+  ({
+    ok: '通过',
+    failed: '未通过',
+    skipped: '跳过',
+    cancelled: '取消',
+    unknown: '未知',
+    eligible: '可选',
+    working: '进行中',
+    manual_review: '需要人工检查',
+  })[s] ?? s
+function compare(box, run, detail) {
+  const { changes, test, reviews, candidate } = detail
+  box.append(
+    el(
+      'p',
+      '测试 · ' +
+        test.suite +
+        ' · ' +
+        outcome(test.status) +
+        (test.status === 'ok' ? '' : ' (' + test.reason + ')'),
+    ),
+  )
+  if (changes) {
+    const view = el('details', '')
+    view.open = changes.text.length < 4000
+    view.append(
+      el('summary', '代码改动 · ' + changes.files.length + ' 个文件'),
+      el('p', changes.files.join(' · ')),
+    )
+    const content = el('pre', changes.text)
+    content.tabIndex = 0
+    content.className = 'diff'
+    view.append(content)
+    if (changes.pages > 1) {
+      let page = 0
+      const more = button('继续查看', async () => {
+        const next = await api('inspect', { run, candidate, page: page + 1 })
+        if (next.changes?.digest !== changes.digest) throw Error('MISMATCH')
+        content.append(document.createTextNode(next.changes.text))
+        page++
+        more.hidden = page + 1 >= changes.pages
+      })
+      view.append(more)
+    }
+    box.append(view)
+  } else box.append(el('p', '没有可验证的改动'))
+  for (const [i, review] of reviews.entries()) {
+    box.append(
+      el(
+        'h4',
+        '审核 ' +
+          (i + 1) +
+          ' · ' +
+          outcome(review.status) +
+          (review.status === 'ok' ? '' : ' (' + review.reason + ')'),
+      ),
+    )
+    for (const f of review.findings) {
+      const note = el('div', '')
+      note.className = 'finding ' + f.severity
+      note.append(
+        el('b', f.severity + ' · ' + f.path + ' · 第 ' + f.line + ' 行'),
+        el('p', f.reason),
+        el('p', '复现方法 · ' + f.reproduce),
+      )
+      box.append(note)
+    }
+  }
+}
 async function show(run) {
   const rev = revision
   const r = await api('report', { run })
   if (rev !== revision) return
+  const details = r.outcome
+    ? await Promise.all(r.candidates.map((c) => api('inspect', { run, candidate: c.candidate })))
+    : []
+  if (rev !== revision) return
   active = run
+  finished = !!r.outcome
   pending = null
   $('new').hidden = true
   const root = $('result')
@@ -98,11 +174,14 @@ async function show(run) {
         await show(run)
       }),
     )
+  const cards = el('div', '')
+  if (r.candidates.length > 1 && r.outcome) cards.className = 'comparison'
+  root.append(cards)
   for (const c of r.candidates) {
     const n = c.candidate,
       box = el('article', '')
     box.append(
-      el('h3', '候选 ' + n + ' · ' + c.status + (r.selected === n ? ' · 已选定' : '')),
+      el('h3', '候选 ' + n + ' · ' + outcome(c.status) + (r.selected === n ? ' · 已选定' : '')),
       el(
         'p',
         '测试通过 ' +
@@ -111,17 +190,18 @@ async function show(run) {
           c.reviews +
           ' 项 · 问题 ' +
           c.issues +
-          ' 个 · ' +
-          c.reason,
+          ' 个' +
+          (c.reason === 'ok' ? '' : ' · ' + c.reason),
       ),
     )
-    if (c.status === 'eligible' && r.outcome === 'complete') {
+    if (details[n - 1]) compare(box, run, details[n - 1])
+    if (c.status === 'eligible' && r.outcome === 'complete' && details[n - 1]?.changes) {
       if (!r.selected)
         box.append(
           button(
             '选定候选 ' + n,
             async () => {
-              if (confirm('选定后无法更换。确认选择候选 ' + n + '？')) {
+              if (confirm('取消可继续比较，确认后无法更换。选定候选 ' + n + '？')) {
                 await api('pick', { run, candidate: n })
                 await show(run)
               }
@@ -145,9 +225,11 @@ async function show(run) {
           ),
         )
     }
-    root.append(box)
+    cards.append(box)
   }
-  root.append(el('pre', r.text))
+  const logs = el('details', '')
+  logs.append(el('summary', '执行记录与模型用量'), el('pre', r.text))
+  root.append(logs)
   await history()
 }
 $('task').onsubmit = (e) => {
@@ -222,6 +304,5 @@ act(async () => {
   await history()
 })
 setInterval(() => {
-  if (!busy && !$('workspace').hidden)
-    (active && !$('result').querySelector('article button') ? show(active) : history()).catch(error)
+  if (!busy && !$('workspace').hidden) (active && !finished ? show(active) : history()).catch(error)
 }, 6000)

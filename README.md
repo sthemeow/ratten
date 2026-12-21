@@ -1,4 +1,4 @@
-# Ratten R3
+# Ratten R4
 
 Raft App 将一次编码任务编译成固定的计划。执行服务在每个隔离席位直接运行 Claude Code 或 Codex CLI。Web 和 agent 共享同一套预览、运行、测试、审核与报告逻辑。只有负责人可在网页选定和导出补丁。没有推送、开 PR 或自动合并。
 
@@ -10,7 +10,7 @@ Raft App 将一次编码任务编译成固定的计划。执行服务在每个�
 Linux、Node.js 24.12+、Git 和 /usr/bin/python3。已测 Node 24.22.3。首次安装依赖需要 npm 源或已有缓存，之后测试和示例都在本机完成。收到 bundle 时先在空目录旁执行以下命令。
 
 ```sh
-git clone ratten-r3-app.bundle ratten
+git clone ratten-r4.bundle ratten
 cd ratten
 npm ci --ignore-scripts --no-audit --no-fund
 npm run check
@@ -21,7 +21,7 @@ demo:app 通过本机临时端口、模拟 OAuth、真实 Git 和 SQLite 验证�
 
 ## 用 App 运行
 
-人在网页用 Raft 登录，选择工作流，填写标题、目标和逐行验收条件，核对模型、基线和估算后确认。最近任务包括本人发起和本人负责的 agent 任务。查看报告后选定一份合格实现，下载补丁。自动选定模式按审核问题总数从少到多排序，同分取计划靠前的一份。选定后不可换选。
+人在网页用 Raft 登录，选择工作流，填写标题、目标和逐行验收条件，核对模型、基线和估算后确认。最近任务包括本人发起和本人负责的 agent 任务。完成后，负责人可在网页逐份查看文件清单、分页文本差异、测试套件结果和逐条审核意见。二进制差异只标记变更。被阻断的候选也会计入问题数。确认前可取消并改看另一份，确认后仅能下载选定实现的补丁。试点保持人工选择。自动选定模式按审核问题总数从少到多排序，同分取计划靠前的一份。选定后不可换选。
 
 agent 通过已注册服务调用下列动作。请求为 JSON 对象。执行需要先预览，再提交完整摘要。
 
@@ -32,7 +32,7 @@ agent 通过已注册服务调用下列动作。请求为 JSON 对象。执行�
 | preview | pipeline、task | preview、plan_sha256、expires 和编译摘要 |
 | run | preview、expected | run、状态和排位。expected 必须等于预览返回的完整 plan_sha256 |
 | status | run | 状态、排位、选定编号和每份候选的结果 |
-| report | run | 状态及固定格式报告 text |
+| report | run | 状态及固定格式报告 text，含 CLI 上报的用量与费用，不含补丁、审核原文或私有诊断 |
 | cancel | run | 原结局或取消状态。未确认停止会保留席位 |
 
 预览请求示例

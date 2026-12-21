@@ -48,7 +48,10 @@ export function resolveBase(repo: string, ref: string) {
 }
 function validateName(name: string) {
   if (!name || name === '.' || name === '..') throw Error('UNSUPPORTED_PATH')
-  if (/^\.git$|^\.env($|\.)|^node_modules$|^\.ratten$/i.test(name) || /[\x00-\x1f\\]/.test(name))
+  if (
+    /^\.git$|^\.env($|\.)|^node_modules$|^\.(ratten|codex|claude|mcp\.json)$/i.test(name) ||
+    /[\x00-\x1f\\]/.test(name)
+  )
     throw Error('UNSUPPORTED_PATH')
 }
 
@@ -256,6 +259,24 @@ export class Vault {
               name.toLowerCase().startsWith(p.toLowerCase() + '/'),
           )),
     )
+  }
+  inspect(s: Snapshot, page: number) {
+    this.check(s)
+    const args = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--no-color']
+    const files = git(this.repo, [...args, '--name-only', '-z', s.base, s.head, '--'])
+      .toString()
+      .split('\0')
+      .filter(Boolean)
+    // Omit binary payloads. This view cannot be substituted for the export.
+    const text = git(this.repo, [...args, s.base, s.head, '--']).toString()
+    const size = 128 * 1024
+    return {
+      files,
+      text: text.slice(page * size, (page + 1) * size),
+      page,
+      pages: Math.ceil(text.length / size),
+      digest: s.patch,
+    }
   }
   check(s: Snapshot) {
     return this.materialize(s)

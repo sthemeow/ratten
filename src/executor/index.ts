@@ -5,6 +5,8 @@ export type Wait = Receipt & {
   status: 'done' | 'timed_out' | 'fenced' | 'refused' | 'unproven'
   blockedOn?: string
   noQuota?: boolean
+  usage?: import('./usage.ts').Usage
+  exit?: { code: number; stderr: string }
   turn?: 'own' | 'shared'
   outcome?: 'success' | 'failure' | 'cancellation'
 }

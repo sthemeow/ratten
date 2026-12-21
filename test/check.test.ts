@@ -47,7 +47,7 @@ test('plan: aliases, cycle, duplicate, unknown and budget rejected; digest cover
     assert.throws(() => build(dir), b)
   }
   for (const [p, a, b] of [
-    ['workflows/race.yaml', '15000', '14000'],
+    ['workflows/race.yaml', '600000', '590000'],
     ['workflows/race.yaml', 'major', 'critical'],
     ['workflows/race.yaml', 'review: [test]', 'review: [seal]'],
     ['templates/review.md', 'Review', 'Examine'],

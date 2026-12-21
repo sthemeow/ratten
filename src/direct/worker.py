@@ -7,6 +7,12 @@ import sys
 import threading
 from pathlib import Path
 
+# No free text, file names, arguments, credentials or URLs in diagnostics.
+def redact(tail):
+    text=tail[-16384:].decode('utf-8','replace').lower().replace('_',' ').replace('-',' ')
+    phrases=re.findall(r'\b(?:invalid api key|unexpected argument|unknown option|unknown model|invalid model|model not found|not logged in|login required|authentication failed|unauthorized|forbidden|permission denied|connection refused|connection reset|network error|timed out|certificate verify failed|rate limit|quota exceeded|billing error|sandbox error|401|403|429|502|503|504)\b',text)
+    return ' '.join([*phrases[:16],'[redacted]']) if text.strip() else ''
+
 def pss():
     total = 0
     for file in Path('/proc').glob('[0-9]*/smaps_rollup'):
@@ -60,14 +66,18 @@ def main():
                 except BrokenPipeError:
                     pass
             threading.Thread(target=feed,daemon=True).start()
-            data=out.stdout.read(8000001)
-            if len(data)>8000000:
+            limit=cmd['stdoutBytes']
+            if not 65536 <= limit <= 32*1024*1024:
+                os._exit(1)
+            data=out.stdout.read(limit+1)
+            overflow=len(data)>limit
+            if overflow:
                 out.kill()
                 data=b''
             code=out.wait()
             reader.join(1)
             quota=code!=0 and bool(re.search(rb'billing_error|credit balance is too low|usage limit|rate.limit|out of credits|quota exceeded|insufficient.quota|reached your .*limit|hit your .*limit',diagnostic,re.I))
-            print(json.dumps(dict(code=code,stdout=data.decode('utf-8','replace'),memory=pss(),noQuota=quota)),flush=True)
+            print(json.dumps(dict(code=code,stdout=data.decode('utf-8','replace'),memory=pss(),noQuota=quota,stderr='stdout limit' if overflow else redact(diagnostic))),flush=True)
         os._exit(0)
     # Monitor controller EOF while listen waits on model output. A separate
     # inherited descriptor is unnecessary: poll reports HUP even during reads.

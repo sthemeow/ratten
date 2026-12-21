@@ -330,6 +330,10 @@ test('login, seven HTTP actions, gated website, completion event retry with one 
   assert.equal((await post('/actions/list_pipelines', h, {})).status, 401)
   assert.equal((await post('/web/history', a, {}, true)).status, 401)
   assert.equal((await post('/web/history', h, {})).status, 403)
+  assert.deepEqual(await (await post('/web/inspect', h, {})).json(), {
+    error: 'FORBIDDEN',
+    code: 'FORBIDDEN',
+  })
   const action = async (op: string, data: object) => {
     const res = await post('/actions/' + op, a, data)
     assert.equal(res.status, 200, op)
@@ -342,6 +346,8 @@ test('login, seven HTTP actions, gated website, completion event retry with one 
   assert.equal((await action('status', { run })).mode, 'offline_simulation')
   await x.drain()
   assert.equal((await action('report', { run })).eligible, 2)
+  assert.equal((await post('/actions/inspect', a, { run, candidate: 1 })).status, 400)
+  assert.equal((await post('/web/inspect', h, { run, candidate: 1 }, true)).status, 200)
   assert.equal((await post('/actions/pick', a, { run, candidate: 1 })).status, 400)
   assert.equal((await post('/web/pick', h, { run, candidate: 1 }, true)).status, 200)
   assert.match(await (await post('/web/export', h, { run }, true)).text(), /answer.txt/)
@@ -446,4 +452,50 @@ test('denied browser, legacy and v1 identities allocate no session and leave an 
   assert.equal(sessions.size, 1)
   actor = agent
   assert.deepEqual(await auth.actor(prior.cookie, 'agent'), agent)
+})
+test('owner can compare both verified changes, checks and blocked findings before choosing', async (t) => {
+  const x = setup(t)
+  const read = x.executor.read.bind(x.executor)
+  let i = 0
+  x.executor.read = async (r) => {
+    const answer = await read(r)
+    // Solo capacity dispatches both writers before the first reviewer.
+    if (++i === 3)
+      answer.text = JSON.stringify({
+        verdict: 'reject',
+        findings: [
+          {
+            severity: 'critical',
+            reason: 'private <img> @test',
+            reproduce: 'run example',
+            path: 'answer.txt',
+            line: 1,
+          },
+        ],
+      })
+    return answer
+  }
+  const { run } = x.run()
+  await x.drain()
+  await x.restart()
+  const j = x.app.jobs
+  const report = j.invoke(agent, 'report', { run })
+  if (!('text' in report)) throw Error()
+  const blocked = report.candidates.find((c) => c.reason === 'blocked')!
+  assert.equal(blocked.issues, 1)
+  assert.doesNotMatch(JSON.stringify(report), /private|reproduce|diff --git/)
+  const request = { run, candidate: blocked.candidate }
+  for (const actor of [agent, other]) assert.throws(() => j.inspect(actor, request), /FORBIDDEN/)
+  for (const candidate of [1, 2]) {
+    const d = j.inspect(human, { run, candidate })
+    assert.equal(d.test.status, 'ok')
+    assert.match(d.changes!.text, /answer.txt/)
+    assert.deepEqual(d.changes!.files, ['answer.txt'])
+    if (candidate === blocked.candidate) assert.equal(d.reviews[0].findings[0].reproduce, 'run example')
+  }
+  assert.throws(() => j.inspect(human, { ...request, path: 'file' }))
+  assert.throws(() => j.export(human, { run }), /NO_SELECTION/)
+  assert.throws(() => j.pick(human, request), /NOT_ELIGIBLE/)
+  const valid = 3 - blocked.candidate
+  assert.equal(j.pick(human, { run, candidate: valid }).selected, valid)
 })

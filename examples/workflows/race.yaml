@@ -12,7 +12,9 @@ steps:
 prompts: {write: write, review: review}
 suite: smoke
 formatRetries: 1
-limits: {jobs: 6, parallel: 2, stepMs: 15000, runMs: 90000}
+limits: {jobs: 6, parallel: 2, stepMs: 600000, runMs: 2700000}
+# tools: {codexSandbox: outer, stdoutBytes: 16777216}
+# selection: manual
 blockOn: major
 display:
   name: 双路互审

@@ -10,6 +10,8 @@ export type Result = {
   patch?: string
   base?: string
   issues?: number
+  findings?: NonNullable<ReturnType<typeof import('../review/index.ts').review>>['findings']
+  usage?: import('../executor/usage.ts').Usage[]
   evidence?: import('../executor/evidence.ts').Evidence
   binding?: { run: string; plan: string; step: string; epoch: number; model: string | null }
 }

@@ -1,3 +1,4 @@
+import { usage } from '../executor/usage.ts'
 import { evidence, modelIssue } from '../executor/evidence.ts'
 import type { Run } from '../store/index.ts'
 const safe = new Set([
@@ -32,6 +33,8 @@ const safe = new Set([
   'login_required',
   'version_mismatch',
   'preflight_failed',
+  'bad_grant',
+  'prompt_limit',
   'launch_failed',
   'final_missing',
   'not_structured',
@@ -118,7 +121,22 @@ export function render(run: Run) {
                 ' observations=' +
                 (e?.observations ?? 0) +
                 ' result=' +
-                (modelIssue(s.actor!, e) ?? 'matched')
+                (modelIssue(s.actor!, e) ?? 'matched') +
+                ' ' +
+                (row.result.usage
+                  ?.map((u, n) => {
+                    const x = usage.safeParse(u).data
+                    if (!x) return 'usage=unknown'
+                    return (
+                      'call=' +
+                      (n + 1) +
+                      ' ' +
+                      Object.entries(x)
+                        .map(([key, v]) => key + '=' + (v ?? 'unknown'))
+                        .join(' ')
+                    )
+                  })
+                  .join(' | ') ?? 'usage=unknown usd=unknown')
               )
             }),
         ]
