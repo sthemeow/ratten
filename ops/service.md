@@ -25,10 +25,19 @@
 
 Keep a separate service config and local checkouts for each Raft server. In [the example](../examples/service.yaml), replace the server UUID and paths with your own. Create the local Git checkouts before starting the service. The App reads committed files from the configured base. Each run has a private clone, and each candidate gets a detached worktree at that commit.
 
-- Top-level `repos` maps names to absolute paths or to `{path, base}`. An explicit repository base overrides the pipeline default.
+- Top-level `repos` maps names to absolute paths or objects with `path` and optional `base`, `setup` and `test`. An explicit repository base overrides the pipeline default.
 - A pipeline without `repos` allows every repository on that server, including future additions. Set `repos: [fixture]` on a pipeline to limit access. Owners and agents still need pipeline permission.
 - When upgrading, move each old `pipelines.<key>.repo` path into the server map and remove the singular field. Preserve exactly one matching path, effective base, config directory, workflow and protected paths for each historical run. Keep the original owner and agent permissions. Unstarted previews need a fresh preview after migration.
 - Update any separately installed workflow display strings and refresh the Raft manifest. Send the repository name in `preview`. A changed commit or repository binding requires another preview.
+
+### Repository tests
+
+Use the commented npm example in [service.yaml](../examples/service.yaml). Each command has an argument array and a positive integer timeout in milliseconds (up to one hour). Only the service config supplies these commands. The preview shows the exact arguments and timeouts and binds them to the plan digest. Changes require a fresh preview. Started runs keep their frozen commands. Without `test`, only the existing suite runs and `setup` is ignored.
+
+- The workflow suite still checks the clean tree. After that check, setup and test run at the root of the same disposable copy, once for the base commit and once per sealed candidate. A relative executable such as `.venv/bin/python` resolves there. Commands run directly without shell expansion. A failed setup skips the test. Generated files stay out of the sealed patch.
+- Both commands share the workflow step deadline with the suite and copy operations. Allow enough `stepMs` and `runMs` for installation, tests and cleanup. Timeouts and cancellation kill the command's process group. Use foreground tools that stay in that group.
+- Exit zero passes. A nonzero baseline test lets candidates attempt a fix. A candidate that also fails requires manual investigation and cannot be selected or exported. Compare the two outputs before attributing a regression. Baseline setup failures, launch errors, signals and timeouts stop dispatch.
+- Use trusted projects only. Commands and repository code run as the service user, including in simulation. They receive a temporary HOME, PATH and LANG. They can still access files available to that user. Keep secrets out of arguments and output. The owner and initiating agent can see up to the last 2 KiB of combined stdout and stderr from the test or unsuccessful setup. Treat output as untrusted data.
 
 ## 完成通知
 

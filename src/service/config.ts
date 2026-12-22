@@ -16,6 +16,19 @@ const origin = z.string().refine((v) => {
 })
 const id = z.uuid()
 const key = z.string().regex(/^[a-z][a-z0-9_-]{0,47}$/)
+const command = z.strictObject({
+  command: z
+    .array(z.string().refine((v) => !v.includes('\0')))
+    .nonempty()
+    .refine((v) => !!v[0]?.trim()),
+  timeoutMs: z.int().positive().max(3_600_000),
+})
+const repository = z.strictObject({
+  path,
+  base: z.string().min(1).optional(),
+  setup: command.optional(),
+  test: command.optional(),
+})
 const pipeline = z.strictObject({
   repos: z
     .array(key)
@@ -51,7 +64,7 @@ const config = z.strictObject({
   port: z.int().min(1024).max(65535),
   eventServerSlug: key.optional(),
   agents: z.record(id, id).default({}),
-  repos: z.record(key, z.union([path, z.strictObject({ path, base: z.string().min(1) })])),
+  repos: z.record(key, z.union([path, repository])),
   pipelines: z.record(key, pipeline),
   executor: z.union([
     z.strictObject({ mode: z.literal('simulation') }),
@@ -96,12 +109,20 @@ export function target(cfg: Config, p: Pipeline, name: string) {
   const { config, workflow, protectedPaths } = p
   return {
     repo: typeof entry === 'string' ? entry : entry.path,
-    base: typeof entry === 'string' ? p.base : entry.base,
+    base: typeof entry === 'string' ? p.base : (entry.base ?? p.base),
     config,
     workflow,
     protectedPaths,
   }
 }
+
+// The plan freezes the commands. Keep historical access tied to the original repository policy.
+export function repositoryChecks(cfg: Config, name: string) {
+  const entry = cfg.repos[name]
+  if (typeof entry === 'string' || !entry.test) return
+  return { ...(entry.setup ? { setup: entry.setup } : {}), test: entry.test }
+}
+export type RepositoryChecks = NonNullable<ReturnType<typeof repositoryChecks>>
 
 export function credential({ cfg }: Settings) {
   try {

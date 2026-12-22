@@ -90,6 +90,7 @@ export function compile(
   protectedPaths: string[] = [],
   execution = 'fake',
   repoKey?: string,
+  checks?: import('../service/config.ts').RepositoryChecks,
 ) {
   if (!/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(base)) throw Error('INVALID_BASE')
   const { cfg, models, req, prompts, suite } = load(root, raw)
@@ -153,6 +154,7 @@ export function compile(
     execution,
     repo,
     ...(repoKey ? { repoKey } : {}),
+    ...(checks ? { checks } : {}),
     base,
     request: req,
     workflow: cfg,

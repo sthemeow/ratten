@@ -6,10 +6,10 @@ import { git, removeCopy } from '../src/seal/index.ts'
 import { verify } from '../src/verify/index.ts'
 import { fixture } from './fixture.ts'
 
-test('anonymous Git snapshot includes all six change types and rejects stale evidence', (t) => {
+test('anonymous Git snapshot includes all six change types and rejects stale evidence', async (t) => {
   const { source, base, vault } = fixture(t)
   vault.init(source)
-  assert.throws(
+  await assert.rejects(
     () =>
       verify(vault, null, { script: 'invalid', timeoutMs: 2000, source: "throw Error('broken suite')" }),
     /SUITE_ERROR/,
@@ -45,11 +45,14 @@ test('anonymous Git snapshot includes all six change types and rejects stale evi
     assert.deepEqual(readFileSync(join(review, 'new.bin')), Buffer.from([0, 254, 255]))
     assert.ok(statSync(join(review, 'mode')).mode & 0o111)
     assert.ok(
-      verify(vault, s, {
-        script: 'fixture',
-        timeoutMs: 2000,
-        source: "import fs from 'node:fs'; if(fs.readFileSync('a','utf8')!=='committed')process.exit(1)",
-      }),
+      (
+        await verify(vault, s, {
+          script: 'fixture',
+          timeoutMs: 2000,
+          source:
+            "import fs from 'node:fs'; if(fs.readFileSync('a','utf8')!=='committed')process.exit(1)",
+        })
+      ).suitePassed,
     )
   } finally {
     removeCopy(review)
