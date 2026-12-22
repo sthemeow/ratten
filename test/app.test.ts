@@ -676,3 +676,98 @@ test('preflight checks every allowed repository and rejects invalid lists', (t) 
   x.cfg.pipelines.race.repos = ['fixture']
   assert.doesNotThrow(() => preflight(x.s))
 })
+
+test('repository commands come only from service settings and change the plan digest', (t) => {
+  const x = setup(t)
+  const j = x.app.jobs
+  const path = x.raw.repos.fixture
+  const check = { command: ['npm', 'run', 'check'], timeoutMs: 600000 }
+  const configure = (test: unknown, setup?: unknown) => {
+    writeFileSync(x.file, JSON.stringify({ ...x.raw, repos: { fixture: { path, test, setup } } }))
+    x.cfg.repos = settings(x.file, x.root).cfg.repos
+  }
+  for (const invalid of [
+    [],
+    'npm test',
+    { ...check, command: [] },
+    { ...check, command: [''] },
+    { ...check, command: ['npm', 'a\0b'] },
+    { ...check, timeoutMs: 0 },
+    { ...check, env: { EXTRA: 'bad' } },
+    { command: ['test'] },
+  ])
+    assert.throws(() => configure(invalid))
+  assert.throws(() => j.invoke(agent, 'preview', { ...body, test: check }))
+  assert.throws(() => j.invoke(agent, 'preview', { ...body, task: { ...task, setup: check } }))
+  const plain = x.preview()
+  configure(undefined, check)
+  assert.equal(x.preview().expected, plain.expected)
+  configure(check)
+  const p = j.invoke(agent, 'preview', body)
+  if (!('preview' in p)) throw Error()
+  assert.deepEqual(p.checks, { test: check })
+  assert.notEqual(p.plan_sha256, plain.expected)
+  configure({ ...check, timeoutMs: 123 })
+  assert.throws(() => x.run(agent, { preview: p.preview, expected: p.plan_sha256 }), /PLAN_CHANGED/)
+  configure(check, { ...check, command: ['npm', 'ci'] })
+  assert.notEqual(x.preview().expected, p.plan_sha256)
+})
+
+test('one baseline and two frozen repository checks use clean disposable copies across restart', async (t) => {
+  const x = setup(t)
+  const path = x.raw.repos.fixture
+  const log = join(x.root, 'copies')
+  const setupScript = `
+    const fs = require('node:fs')
+    if (process.env.RATTEN_ENV_CANARY || fs.existsSync('.git')) process.exit(8)
+    fs.appendFileSync(process.argv[1], process.cwd() + '\\n')
+    fs.mkdirSync('node_modules')
+    fs.mkdirSync('.venv/bin', { recursive: true })
+    fs.symlinkSync(process.execPath, '.venv/bin/node')
+    fs.writeFileSync('a', process.env.HOME)
+  `
+  const testScript = `
+    const fs = require('node:fs')
+    if (process.env.RATTEN_ENV_CANARY || process.env.HOME !== fs.readFileSync('a','utf8') ||
+      !fs.existsSync('node_modules') || process.argv[1] !== '$HOME') process.exit(7)
+    console.error('x'.repeat(10000) + (fs.existsSync('answer.txt') ? 'candidate' : 'baseline'))
+  `
+  x.cfg.repos.fixture = {
+    path,
+    setup: { command: [process.execPath, '-e', setupScript, log], timeoutMs: 5000 },
+    test: { command: ['.venv/bin/node', '-e', testScript, '$HOME'], timeoutMs: 5000 },
+  }
+  process.env.RATTEN_ENV_CANARY = 'must stay private'
+  t.after(() => {
+    delete process.env.RATTEN_ENV_CANARY
+  })
+  const { run } = x.run()
+  x.cfg.repos.fixture = path
+  await x.restart()
+  await x.drain()
+  const copies = readFileSync(log, 'utf8').trim().split('\n')
+  assert.equal(copies.length, 3)
+  assert.equal(new Set(copies).size, 3)
+  for (const dir of copies) assert.throws(() => readFileSync(join(dir, 'a')), /ENOENT/)
+  assert.equal(readFileSync(join(path, 'a'), 'utf8'), 'original\n')
+  for (const op of ['status', 'report'] as const) {
+    const r = x.app.jobs.invoke(agent, op, { run })
+    if (!('candidates' in r)) throw Error()
+    assert.equal(r.eligible, 2)
+    assert.equal(r.baseline?.status, 'passed')
+    assert.match(r.baseline!.tail, /baseline/)
+    for (const c of r.candidates) {
+      assert.equal(c.repositoryTest?.status, 'passed')
+      assert.equal(c.repositoryTest?.truncated, true)
+      assert.ok(c.repositoryTest!.tail.length <= 2048)
+      assert.match(c.repositoryTest!.tail, /candidate/)
+    }
+    if (op === 'report')
+      assert.match((r as { text: string }).text, /Candidate 2 repository test passed.*candidate/)
+  }
+  x.app.jobs.pick(human, { run, candidate: 1 })
+  assert.doesNotMatch(
+    x.app.jobs.export(human, { run }).toString(),
+    /\.venv|node_modules|diff --git a\/a /,
+  )
+})

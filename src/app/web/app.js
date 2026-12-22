@@ -117,6 +117,8 @@ async function history() {
 const outcome = (s) =>
   ({
     ok: 'Passed',
+    passed: 'Passed',
+    error: 'Execution error',
     failed: 'Failed',
     skipped: 'Skipped',
     cancelled: 'Cancelled',
@@ -125,6 +127,22 @@ const outcome = (s) =>
     working: 'In progress',
     manual_review: 'Manual review needed',
   })[s] ?? s
+function repositoryResult(box, label, result) {
+  if (!result) return
+  const detail = result.reason ?? 'exit ' + result.exitCode
+  box.append(
+    el('h4', label + ' · ' + result.phase + ' · ' + outcome(result.status) + ' (' + detail + ')'),
+  )
+  if (result.tail) {
+    const log = el('details', '')
+    log.open = result.status !== 'passed'
+    log.append(
+      el('summary', result.truncated ? 'Last 2 KiB of output' : 'Command output'),
+      el('pre', result.tail),
+    )
+    box.append(log)
+  }
+}
 function compare(box, run, detail) {
   const { changes, test, reviews, candidate } = detail
   box.append(
@@ -133,8 +151,9 @@ function compare(box, run, detail) {
       'Tests · ' +
         test.suite +
         ' · ' +
-        outcome(test.status) +
-        (test.status === 'ok' ? '' : ' (' + test.reason + ')'),
+        (test.suitePassed === undefined
+          ? outcome(test.status) + (test.status === 'ok' ? '' : ' (' + test.reason + ')')
+          : outcome(test.suitePassed ? 'passed' : 'failed')),
     ),
   )
   if (changes) {
@@ -210,6 +229,14 @@ async function show(run) {
         await show(run)
       }),
     )
+  repositoryResult(root, 'Baseline', r.baseline)
+  if (r.baseline?.status === 'failed' && r.baseline.phase === 'test')
+    root.append(
+      el(
+        'p',
+        'The repository test already failed on the base commit. Compare failures before attributing them to a candidate.',
+      ),
+    )
   const cards = el('div', '')
   if (r.candidates.length > 1 && r.outcome) cards.className = 'comparison'
   root.append(cards)
@@ -229,6 +256,7 @@ async function show(run) {
           (c.reason === 'ok' ? '' : ' · ' + c.reason),
       ),
     )
+    repositoryResult(box, 'Repository', c.repositoryTest)
     if (details[n - 1]) compare(box, run, details[n - 1])
     if (c.status === 'eligible' && r.outcome === 'complete' && details[n - 1]?.changes) {
       if (!r.selected)
@@ -296,6 +324,10 @@ $('task').onsubmit = (e) => {
           estimate(p),
           p.selection === 'auto' ? 'Automatic selection' : 'Manual selection',
           'Base  ' + p.base,
+          ...Object.entries(p.checks ?? {}).map(
+            ([phase, check]) =>
+              phase + '  ' + JSON.stringify(check.command) + ' · ' + check.timeoutMs + ' ms',
+          ),
           'Plan  ' + p.plan_sha256,
         ].join('\n'),
       ),

@@ -21,7 +21,7 @@ demo:app 通过本机临时端口、模拟 OAuth、真实 Git 和 SQLite 验证�
 
 ## Run a task in the App
 
-Sign in with Raft. Choose a pipeline and a repository, then enter a title, objective and one acceptance criterion per line. Check the repository, base commit, models and estimate before starting a run. The theme menu in the header follows the system by default. Choose Light or Dark to override it in this browser.
+Sign in with Raft. Choose a pipeline and a repository, then enter a title, objective and one acceptance criterion per line. Check the repository, base commit, [repository test commands](ops/service.md#repository-tests), models and estimate before starting a run. The theme menu in the header follows the system by default. Choose Light or Dark to override it in this browser.
 
 Recent tasks include runs you started and agent runs you own. Review file lists, paginated text diffs, tests and findings for each candidate. Binary changes show up in the file list. The pilot uses manual selection. Only the owner can confirm a choice and download the selected patch on the website. The choice is final. In automatic mode the eligible candidate with the fewest findings wins, with ties broken by plan order.
 
@@ -34,7 +34,7 @@ Agents send JSON objects to the registered actions. Use a name from the pipeline
 | preview | pipeline, repo, task | Repository, base commit, preview, plan_sha256, expiration and plan summary |
 | run | preview, expected | Run ID, status and queue position. Pass the full plan_sha256 as expected. |
 | status | run | Status, queue position, selection and candidate results |
-| report | run | Status and report with CLI usage and cost when available. Excludes patches, raw reviews and private diagnostics. |
+| report | run | Status and report with CLI usage, cost when available and bounded repository test output. Excludes patches and raw reviews. |
 | cancel | run | Prior outcome or cancellation status. Unconfirmed stops retain their seats. |
 
 Example preview request

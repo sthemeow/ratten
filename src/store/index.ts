@@ -4,6 +4,8 @@ import { canonical, freeze, sha, type Plan, type Step } from '../plan/index.ts'
 
 export type Outcome = 'ok' | 'failed' | 'unknown' | 'cancelled' | 'skipped'
 export type Result = {
+  repositoryTest?: import('../verify/command.ts').TestResult
+  suitePassed?: boolean
   cliVersion?: string
   code: string
   head?: string

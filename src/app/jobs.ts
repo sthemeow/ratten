@@ -5,7 +5,7 @@ import { z } from 'zod'
 import type { Engine } from '../engine/index.ts'
 import { canonical, sha, type Plan } from '../plan/index.ts'
 import type { HostQueue } from '../service/queue.ts'
-import { repositories, target, type Config } from '../service/config.ts'
+import { repositories, repositoryChecks, target, type Config } from '../service/config.ts'
 import { inputs, type Action } from './manifest.ts'
 
 export type Actor = { type: 'agent' | 'human'; sub: string }
@@ -79,6 +79,7 @@ export class Jobs {
       input: (task: unknown) => ({
         repo,
         repoKey,
+        checks: repositoryChecks(this.cfg, repoKey),
         config,
         protectedPaths,
         request: { workflow, base, task },
@@ -178,7 +179,12 @@ export class Jobs {
         const { plan, plan_sha256 } = this.engine.preview(input(task))
         const preview = randomUUID(),
           expires = Date.now() + 900000
-        const info = { ...description(pipeline, plan), repo, base: plan.base }
+        const info = {
+          ...description(pipeline, plan),
+          repo,
+          base: plan.base,
+          ...(plan.checks ? { checks: plan.checks } : {}),
+        }
         this.db.prepare('DELETE FROM previews WHERE run IS NULL AND expires<?').run(Date.now())
         this.db
           .prepare(

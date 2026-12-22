@@ -4,7 +4,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { requestSchema } from '../config/index.ts'
 import { modelIssue } from '../executor/evidence.ts'
 import { ConfirmedFailure, Failure, validateWait, type Executor } from '../executor/index.ts'
-import { compile, canonical, type Step } from '../plan/index.ts'
+import { compile, canonical, type Step, type Plan } from '../plan/index.ts'
 import { render, summary } from '../report/index.ts'
 import { review } from '../review/index.ts'
 import { Vault, removeCopy, resolveBase, type Snapshot } from '../seal/index.ts'
@@ -14,6 +14,7 @@ import { verify } from '../verify/index.ts'
 type Input = {
   repo: string
   repoKey?: string
+  checks?: Plan['checks']
   config: string
   request: unknown
   protectedPaths?: string[]
@@ -48,6 +49,17 @@ function eligible(run: Run, lane: string, vault: Vault) {
       b.model !== (step.actor?.model ?? null)
     )
       throw new Failure('mismatch')
+    if (run.plan.checks && (step.kind === 'baseline' || step.kind === 'test')) {
+      const test = row.result.repositoryTest
+      if (
+        test?.phase !== 'test' ||
+        test.exitCode === null ||
+        (test.status === 'passed'
+          ? test.exitCode !== 0
+          : step.kind !== 'baseline' || test.status !== 'failed' || test.exitCode === 0)
+      )
+        throw new Failure('mismatch')
+    }
     if (step.actor && run.plan.execution !== 'fake') {
       const issue = modelIssue(step.actor, row.result.evidence)
       if (issue) throw new Failure(issue)
@@ -82,6 +94,7 @@ export function preview(input: Input, execution = 'fake') {
     input.protectedPaths,
     execution,
     input.repoKey,
+    input.checks,
   )
 }
 
@@ -116,6 +129,7 @@ export class Engine {
       ...(this.executor.profile ? { execution: this.executor.profile } : {}),
       repo: resolve(input.repo),
       ...(input.repoKey ? { repoKey: input.repoKey } : {}),
+      ...(input.checks ? { checks: input.checks } : {}),
       config: resolve(input.config),
       expected: input.expected ?? null,
       protectedPaths: input.protectedPaths ?? [],
@@ -153,7 +167,7 @@ export class Engine {
   report(id: string) {
     return render(this.checked(id))
   }
-  // Private human view. The action report exposes only counts and fixed metadata.
+  // Only the human view exposes changes and review findings.
   inspect(id: string, candidate: number, page: number) {
     const run = this.store.get(id)
     const lane = run.plan.matrix[candidate - 1]?.lane
@@ -182,7 +196,12 @@ export class Engine {
       candidate,
       changes,
       reviews,
-      test: { suite: run.plan.workflow.suite, status: test.status, reason: test.result.code },
+      test: {
+        suite: run.plan.workflow.suite,
+        status: test.status,
+        reason: test.result.code,
+        ...(test.result.suitePassed !== undefined ? { suitePassed: test.result.suitePassed } : {}),
+      },
     }
   }
   cancel(id: string) {
@@ -243,8 +262,14 @@ export class Engine {
     const group = this.controllers.get(run.id) ?? new Set<AbortController>()
     this.controllers.set(run.id, group)
     group.add(c)
+    // Leave time to reap children, remove dependencies and record a timeout before the lease expires.
+    const cleanupMs =
+      run.plan.checks && (step.kind === 'test' || step.kind === 'baseline')
+        ? Math.min(1000, run.plan.workflow.limits.stepMs / 20)
+        : 0
     const monitor = setInterval(() => {
-      if (Date.now() >= lease.until || this.store.get(run.id).status !== 'running') c.abort()
+      if (Date.now() >= lease.until - cleanupMs) c.abort(cleanupMs ? 'timeout' : undefined)
+      else if (this.store.get(run.id).status !== 'running') c.abort()
     }, 50)
     let result: Result = { code: 'ok' }
     try {
@@ -252,8 +277,21 @@ export class Engine {
         case 'baseline': {
           try {
             vault.init(run.plan.repo)
-            const passed = verify(vault, null, run.plan.suite)
-            if (passed !== (run.plan.suite.baseline === 'pass')) throw Error('UNEXPECTED_BASELINE')
+            const { suitePassed, repositoryTest } = await verify(
+              vault,
+              null,
+              run.plan.suite,
+              run.plan.checks,
+              c.signal,
+            )
+            if (repositoryTest) result.repositoryTest = repositoryTest
+            if (suitePassed !== (run.plan.suite.baseline === 'pass')) throw Error('UNEXPECTED_BASELINE')
+            // A failing test may be the bug to fix. A broken setup or runner cannot establish a baseline.
+            if (
+              repositoryTest &&
+              (repositoryTest.phase === 'setup' || repositoryTest.status === 'error')
+            )
+              throw Error('INVALID_BASELINE')
           } catch {
             throw new Failure('baseline_failed')
           }
@@ -263,7 +301,7 @@ export class Engine {
           await this.session(job, vault.checkout(step.lane), c.signal, result)
           break
         case 'seal': {
-          const s = vault.seal(step.lane)
+          const s = vault.seal(step.lane, !!run.plan.checks)
           if (vault.protectedChange(s, run.plan.protectedPaths ?? [])) {
             this.store.finish(lease, 'failed', { code: 'protected_path', ...s })
             return
@@ -273,8 +311,24 @@ export class Engine {
         }
         case 'test': {
           const s = snapshot(run, step.lane)
-          if (!verify(vault, s, run.plan.suite)) throw new Failure('verification_failed')
-          result = { code: 'ok', ...s }
+          const { suitePassed, repositoryTest } = await verify(
+            vault,
+            s,
+            run.plan.suite,
+            run.plan.checks,
+            c.signal,
+          )
+          if (repositoryTest) result = { ...result, suitePassed, repositoryTest }
+          if (!suitePassed) throw new Failure('verification_failed')
+          if (repositoryTest && repositoryTest.status !== 'passed') {
+            if (repositoryTest.status === 'error') throw new Failure('repository_test_error')
+            if (repositoryTest.phase === 'setup') throw new Failure('setup_failed')
+            const baseline = run.rows.find((r) => r.id === 'baseline')!.result.repositoryTest
+            throw new Failure(
+              baseline?.status === 'failed' ? 'baseline_also_failed' : 'repository_test_failed',
+            )
+          }
+          result = { ...result, ...s }
           break
         }
         case 'review': {

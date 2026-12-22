@@ -196,7 +196,7 @@ export class Vault {
       return git(this.repo, ['write-tree'], undefined, idx).toString().trim()
     })
   }
-  seal(lane: string): Snapshot {
+  seal(lane: string, excludeVenv = false): Snapshot {
     const dir = this.writer(lane)
     // Use the frozen index, not the writer's staging area or current HEAD.
     const names = git(dir, [
@@ -207,6 +207,7 @@ export class Vault {
       '--others',
       '--exclude-standard',
       '--exclude=node_modules/',
+      ...(excludeVenv ? ['--exclude=.venv/'] : []),
       '-z',
     ])
     const included = new Set<string>()

@@ -1,5 +1,6 @@
 import { cliVersion, usage } from '../executor/usage.ts'
 import { evidence, modelIssue } from '../executor/evidence.ts'
+import type { TestResult } from '../verify/command.ts'
 import type { Run } from '../store/index.ts'
 const safe = new Set([
   'ok',
@@ -18,6 +19,10 @@ const safe = new Set([
   'blocked',
   'protected_path',
   'baseline_failed',
+  'baseline_also_failed',
+  'repository_test_failed',
+  'repository_test_error',
+  'setup_failed',
   'mismatch',
   'internal',
   'expired',
@@ -44,9 +49,11 @@ const safe = new Set([
   'snapshot_invalid',
 ])
 export function summary(run: Run) {
+  const baseline = run.rows.find((r) => r.id === 'baseline')?.result.repositoryTest
   const pilot = run.plan.execution !== 'fake'
   const candidates = run.plan.matrix.map((m, i) => {
     const rows = run.rows.filter((r) => r.id === 'baseline' || r.id.startsWith(m.lane + '.'))
+    const repositoryTest = rows.find((r) => r.id === m.lane + '.test')?.result.repositoryTest
     const done = rows.find((r) => r.id === m.lane + '.report')!
     const failed = rows.find(
       (r) => r.status === 'failed' || r.status === 'unknown' || r.status === 'cancelled',
@@ -62,7 +69,13 @@ export function summary(run: Run) {
       failed?.result.code ?? (cancelled ? run.status : status === 'eligible' ? 'ok' : 'working')
     return {
       candidate: i + 1,
-      status: reason === 'protected_path' ? 'manual_review' : status,
+      ...(repositoryTest ? { repositoryTest } : {}),
+      status:
+        reason === 'baseline_failed' && run.plan.checks
+          ? 'skipped'
+          : reason === 'protected_path' || reason === 'baseline_also_failed'
+            ? 'manual_review'
+            : status,
       reason: safe.has(reason) ? reason : 'internal',
       issues: rows
         .filter((r) => r.id.includes('.review.'))
@@ -78,6 +91,7 @@ export function summary(run: Run) {
           .sort((a, b) => a.issues - b.issues || a.candidate - b.candidate)[0]?.candidate
       : undefined
   return {
+    ...(baseline ? { baseline } : {}),
     automatic,
     run_id: run.id,
     status: run.status !== 'running' && run.stopPending > 0 ? 'stop_pending' : run.status,
@@ -88,7 +102,23 @@ export function summary(run: Run) {
     candidates,
   }
 }
-// No prompt, display name, free text, provider or repository strings in a chat body.
+// Keep untrusted command output quoted on a single line, separate from the verdict.
+function diagnostic(label: string, test: TestResult) {
+  const detail = test.reason ?? 'exit=' + test.exitCode
+  return (
+    label +
+    ' repository ' +
+    test.phase +
+    ' ' +
+    test.status +
+    ' ' +
+    detail +
+    ' output' +
+    (test.truncated ? ' (truncated)' : '') +
+    '=' +
+    JSON.stringify(test.tail)
+  )
+}
 export function render(run: Run) {
   const r = summary(run)
   if (!/^[0-9a-f-]{36}$/.test(r.run_id)) throw Error('INVALID_ID')
@@ -155,9 +185,9 @@ export function render(run: Run) {
       ' eligible=' +
       r.eligible,
     ...(r.automatic ? ['Automatic candidate=' + r.automatic] : []),
-    ...r.candidates.map(
-      (c) =>
-        'Candidate ' +
+    ...(r.baseline ? [diagnostic('Baseline', r.baseline)] : []),
+    ...r.candidates.flatMap((c) => [
+      'Candidate ' +
         c.candidate +
         ' ' +
         c.status +
@@ -169,6 +199,7 @@ export function render(run: Run) {
         c.reviews +
         ' issues=' +
         c.issues,
-    ),
+      ...(c.repositoryTest ? [diagnostic('Candidate ' + c.candidate, c.repositoryTest)] : []),
+    ]),
   ].join('\n')
 }
